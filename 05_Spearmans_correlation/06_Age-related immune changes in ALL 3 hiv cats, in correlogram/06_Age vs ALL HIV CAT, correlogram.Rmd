@@ -1,0 +1,1213 @@
+---
+title: "05_Age vs ALL HIV CAT, correlogram"
+output: html_document
+---
+
+## Setup and Configuration
+This initial code block sets up the R environment by configuring global options and loading all required packages for the analysis. We load packages for data manipulation, statistical analysis, and visualization.
+```{r setup, include=FALSE}
+
+# Set global chunk options
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 14,
+  fig.height = 10,
+  error = TRUE
+)
+
+# Load and install missing packages
+required_packages <- unique(c(
+  "readxl", "dplyr", "ggplot2", "FSA", "rstatix",
+  "knitr", "tidyr", "readr", "dunn.test", "ggpubr",
+  "naniar", "kableExtra", "skimr", "corrplot", "forcats", "car", "stats", "mice", "mutoss",
+  "circlize", "viridis", "RColorBrewer", "pheatmap", "grid", "igraph", "tidyverse", "survival", "survminer", "VIM",
+  "openxlsx", "xgboost", "fgsea", "glmnet", "pROC", "aod", "caret", "limma", "caTools", "e1071", 
+  "robustbase", "Biobase", "randomForest", "data.table", "googledrive", "mlr", "SHAPforxgboost", 
+  "parallel", "parallelMap", "doParallel", "shapviz", "ggcorrplot", "reshape2", "ggraph", "corrr", "multtest", "psych",
+  "webshot", "webshot2", "gt", "officer", "rvg","ComplexHeatmap","grid"
+))
+
+# Install missing packages
+new_packages <- required_packages[!(required_packages %in% installed.packages()[, "Package"])]
+if (length(new_packages)) install.packages(new_packages)
+
+# Load libraries
+invisible(lapply(required_packages, library, character.only = TRUE))
+
+# Install PhantomJS if not already installed
+if (!webshot::is_phantomjs_installed()) {
+  webshot::install_phantomjs()
+}
+
+```
+
+## Step 1: Import and Group Setup:
+```{r}
+# Read the dataset
+file_path <- "Final_Dataset.csv"  # Ensure this is in your working directory
+df <- read_csv(file_path)
+
+# Print dataset dimensions
+cat("Dataset dimensions:", dim(df)[1], "rows and", dim(df)[2], "columns\n")
+
+# Review HIV category distribution
+hiv_category_table <- table(df$HIV.Category)
+category_labels <- c("1" = "ART Treated", "2" = "ART Naive", "3" = "HIV Negative")
+
+# Display counts
+kable(data.frame(
+  Category = names(hiv_category_table),
+  Count = as.integer(hiv_category_table),
+  Label = category_labels[names(hiv_category_table)]
+), caption = "Distribution of HIV Categories")
+
+# Print counts
+cat("Number of ART-Treated (1):", hiv_category_table["1"], "\n")
+cat("Number of ART-Naive   (2):", hiv_category_table["2"], "\n")
+cat("Number of HIV-Negative (3):", hiv_category_table["3"], "\n")
+
+# Create subgroup dataframes
+df_art_naive     <- df %>% filter(HIV.Category == 2)
+df_art_treated   <- df %>% filter(HIV.Category == 1)
+df_hiv_negative  <- df %>% filter(HIV.Category == 3)
+
+# Display total rows in each
+cat("ART-Naive samples:   ", nrow(df_art_naive), "\n")
+cat("ART-Treated samples: ", nrow(df_art_treated), "\n")
+cat("HIV-Negative samples:", nrow(df_hiv_negative), "\n")
+```
+
+## Step 2:Prepare Analysis Dataset for All 3 Groups (ART-naive, ART-treated, HIV-negative)
+```{r}
+# Define immune parameter columns
+immune_params <- names(df)[which(names(df) == "sCD14_x10.6_pg.ml"):which(names(df) == "p11_NK_PD1.p.")]
+immune_params <- setdiff(immune_params, c("calculated Ki67 total in CD8", "calculated Ki67 total in CD4"))
+
+# Base analysis dataframe (with Age, Group, and Immune Markers)
+analysis_df <- df %>%
+  dplyr::select(
+    PIA,
+    HIV.Category,
+    Age_years,
+    dplyr::all_of(immune_params)
+  ) %>%
+  dplyr::mutate(HIV_Status = case_when(
+    HIV.Category == 1 ~ "ART Treated",
+    HIV.Category == 2 ~ "ART Naive",
+    HIV.Category == 3 ~ "HIV Negative",
+    TRUE ~ NA_character_
+  ))
+
+# Create group-specific datasets
+df_art_naive    <- analysis_df %>% filter(HIV.Category == 2)
+df_art_treated  <- analysis_df %>% filter(HIV.Category == 1)
+df_hiv_negative <- analysis_df %>% filter(HIV.Category == 3)
+
+# Preview data
+cat("Prepared datasets for correlation analysis by group:\n")
+cat("- ART-Naive:    ", nrow(df_art_naive), " rows\n")
+cat("- ART-Treated:  ", nrow(df_art_treated), " rows\n")
+cat("- HIV-Negative: ", nrow(df_hiv_negative), " rows\n")
+
+```
+## Step 3: Calculate Spearman Correlations (Age vs Immune Parameters) for All 3 Groups
+```{r}
+# Helper function for correlation + annotation
+run_spearman_annotated <- function(df_group, param_list) {
+  # Initialize result storage
+  res <- data.frame(var1 = character(),
+                    var2 = character(),
+                    estimate = numeric(),
+                    p.value = numeric(),
+                    stringsAsFactors = FALSE)
+  
+  # Loop through immune parameters
+  for (var in param_list) {
+    if (!is.numeric(df_group[[var]])) next
+    
+    test <- cor.test(df_group$Age_years, df_group[[var]], method = "spearman", exact = FALSE)
+    res <- rbind(res, data.frame(
+      var1 = "Age_years",
+      var2 = var,
+      estimate = as.numeric(test$estimate),
+      p.value = test$p.value
+    ))
+  }
+
+  # Add interpretation columns
+  res <- res %>%
+    mutate(
+      abs_rho = abs(estimate),
+      significance = case_when(
+        p.value < 0.001 ~ "***",
+        p.value < 0.01  ~ "**",
+        p.value < 0.05  ~ "*",
+        TRUE ~ "ns"
+      ),
+      direction = case_when(
+        estimate > 0  ~ "Increase with age",
+        estimate < 0  ~ "Decrease with age",
+        TRUE          ~ "No change"
+      ),
+      strength = case_when(
+        abs_rho >= 0.7 ~ "Very strong",
+        abs_rho >= 0.5 ~ "Strong",
+        abs_rho >= 0.3 ~ "Moderate",
+        abs_rho >= 0.1 ~ "Weak",
+        TRUE ~ "Negligible"
+      )
+    ) %>%
+    arrange(desc(abs_rho))
+  
+  return(res)
+}
+
+# Run for each group
+cor_results_artnaive   <- run_spearman_annotated(df_art_naive, immune_params)
+cor_results_arttreated <- run_spearman_annotated(df_art_treated, immune_params)
+cor_results_negative   <- run_spearman_annotated(df_hiv_negative, immune_params)
+
+# Display summaries
+cat("✅ Spearman Correlation Results\n")
+cat("ART-Naïve:    ", nrow(cor_results_artnaive),   "parameters | Significant (p < 0.05):", sum(cor_results_artnaive$p.value < 0.05), "\n")
+cat("ART-Treated:  ", nrow(cor_results_arttreated), "parameters | Significant (p < 0.05):", sum(cor_results_arttreated$p.value < 0.05), "\n")
+cat("HIV-Negative: ", nrow(cor_results_negative),   "parameters | Significant (p < 0.05):", sum(cor_results_negative$p.value < 0.05), "\n")
+
+```
+## Step 4: Merge Significant Spearman Correlations Across Groups for Correlogram
+```{r}
+# Helper to extract significant rho only (otherwise NA)
+extract_sig_rho <- function(cor_df, group_label) {
+  cor_df %>%
+    mutate(
+      rho_sig = ifelse(p.value < 0.05, round(estimate, 3), NA),
+      parameter = as.character(var2)
+    ) %>%
+    dplyr::select(parameter, rho_sig) %>%
+    rename(!!group_label := rho_sig)
+}
+
+# Helper to extract ALL p-values (not just significant ones)
+extract_pvals <- function(cor_df, group_label) {
+  cor_df %>%
+    mutate(
+      parameter = as.character(var2)
+    ) %>%
+    dplyr::select(parameter, p.value) %>%
+    rename(!!group_label := p.value)
+}
+
+# Extract rho values with significance mask
+naive_rho     <- extract_sig_rho(cor_results_artnaive, "ART.Naive")
+treated_rho   <- extract_sig_rho(cor_results_arttreated, "ART.Treated")
+negative_rho  <- extract_sig_rho(cor_results_negative, "HIV.Negative")
+
+# Extract p-values for all parameters (not just significant ones)
+pval_naive   <- extract_pvals(cor_results_artnaive, "ART.Naive")
+pval_treated <- extract_pvals(cor_results_arttreated, "ART.Treated")
+pval_negative <- extract_pvals(cor_results_negative, "HIV.Negative")
+
+# Full list of unique parameters (union of all)
+all_params <- unique(c(naive_rho$parameter, treated_rho$parameter, negative_rho$parameter)) %>% sort()
+
+# Merge all rho values together
+merged_rho_matrix <- data.frame(parameter = all_params) %>%
+  left_join(naive_rho,   by = "parameter") %>%
+  left_join(treated_rho, by = "parameter") %>%
+  left_join(negative_rho, by = "parameter")
+
+# Merge all p-values together
+merged_pval_matrix <- data.frame(parameter = all_params) %>%
+  left_join(pval_naive,   by = "parameter") %>%
+  left_join(pval_treated, by = "parameter") %>%
+  left_join(pval_negative, by = "parameter")
+
+# Preview the rho matrix
+head(merged_rho_matrix)
+
+# Export matrices
+export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+write_csv(merged_rho_matrix, file.path(export_dir, "Combined_Rho_Correlogram_Matrix.csv"))
+write_csv(merged_pval_matrix, file.path(export_dir, "Combined_Pval_Correlogram_Matrix.csv"))
+
+cat("✅ Created correlation matrix and p-value matrix, each with", nrow(merged_rho_matrix), "parameters\n")
+
+# Optional: Show summary table
+summary_table <- data.frame(
+  Group = c("ART-Naive", "ART-Treated", "HIV-Negative"),
+  Significant_Correlations = c(
+    sum(!is.na(merged_rho_matrix$ART.Naive)),
+    sum(!is.na(merged_rho_matrix$ART.Treated)),
+    sum(!is.na(merged_rho_matrix$HIV.Negative))
+  )
+)
+
+cat("### Summary: Significant Correlations by Group\n\n")
+kable(summary_table, caption = "Number of Significant Immune Parameters (p < 0.05)") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+## Step 5  Age vs Immune Parameters Correlation Matrix
+
+```{r}
+library(ggplot2)
+library(tidyverse)
+library(forcats)
+library(officer)
+library(rvg)
+
+# Load data
+correlogram_df <- read_csv(file.path("exports", "Combined_Rho_Correlogram_Matrix.csv"))
+pval_matrix <- read_csv(file.path("exports", "Combined_Pval_Correlogram_Matrix.csv"))
+
+# Convert to long format
+correlogram_long <- correlogram_df %>%
+  pivot_longer(cols = -parameter, names_to = "Group", values_to = "rho") %>%
+  mutate(parameter = str_replace_all(parameter, "[_\\.]", " "),
+         Group = factor(Group, levels = c("ART.Naive", "ART.Treated", "HIV.Negative")))
+
+# Prepare p-value long format
+pval_long <- pval_matrix %>%
+  pivot_longer(cols = -parameter, names_to = "Group", values_to = "p_value")
+
+# Join rho and p-values
+correlogram_long <- correlogram_long %>%
+  left_join(pval_long, by = c("parameter", "Group")) %>%
+  mutate(significance = if_else(!is.na(p_value) & p_value < 0.05, "Significant", "Non-significant"))
+
+# Plot
+correlogram_plot <- ggplot(correlogram_long, aes(x = Group, y = fct_rev(factor(parameter)))) +
+  geom_tile(aes(fill = rho), color = "white") +
+  scale_fill_gradient2(
+    low = "blue", mid = "white", high = "red", midpoint = 0,
+    na.value = "grey90", name = "Age Correlation\n(Spearman's Rho)\nGrey = p ≥ 0.05"
+  ) +
+  labs(
+    title = "Age Correlation with Immune Parameters Across HIV Groups",
+    subtitle = "Red = positive correlation (increases with age); Blue = negative correlation (decreases with age)",
+    x = "Group",
+    y = "Immune Parameter"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(size = 7),
+    axis.text.x = element_text(size = 10, face = "bold"),
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 14, face = "bold",hjust = 0.5),
+    plot.subtitle = element_text(size = 9, face = "italic",hjust = 0.5),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8),
+    legend.box = "vertical"
+  )
+
+# Show plot
+print(correlogram_plot)
+
+# --- Export Section ---
+export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# --- Export to PDF ---
+pdf(file.path(export_dir, "Age_Correlation_Correlogram.pdf"), width = 14, height = 10)
+print(correlogram_plot)
+dev.off()
+
+# --- Export to PPTX ---
+ppt <- read_pptx() %>%
+  add_slide(layout = "Title and Content", master = "Office Theme") %>%
+  ph_with(dml(ggobj = correlogram_plot), location = ph_location_fullsize())
+
+print(ppt, target = file.path(export_dir, "Age_Correlation_Correlogram.pptx"))
+
+```
+
+
+
+```{r}
+head(cor_results_artnaive)
+
+```
+## Step 6: Filtered Correlogram (Significant in Any Group)
+```{r}
+# Load libraries if not already loaded
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(stringr)
+library(readr)
+library(officer)
+library(rvg)
+
+# Create export directory if it doesn't exist
+if (!exists("export_dir")) export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# Step 1: Load correlation and p-value matrices
+cor_matrix <- read_csv(file.path("exports", "Combined_Rho_Correlogram_Matrix.csv"))
+pval_matrix <- read_csv(file.path("exports", "Combined_Pval_Correlogram_Matrix.csv"))
+
+# Step 2: Filter for parameters significant in any group (p < 0.05)
+signif_params <- pval_matrix %>%
+  mutate(
+    sig_in_any = (ART.Naive < 0.05 | ART.Treated < 0.05 | HIV.Negative < 0.05)
+  ) %>%
+  filter(sig_in_any) %>%
+  pull(parameter)
+
+# Create filtered correlation matrix
+filtered_cor_matrix <- cor_matrix %>%
+  filter(parameter %in% signif_params)
+
+# Count how many parameters are being displayed
+param_count <- length(signif_params)
+cat("Number of parameters significant in at least one group:", param_count, "\n")
+
+# Step 3: Convert to long format for plotting
+filtered_long <- filtered_cor_matrix %>%
+  pivot_longer(cols = -parameter, names_to = "Group", values_to = "rho") %>%
+  mutate(
+    parameter = str_replace_all(parameter, "[_\\.]", " "),
+    Group = factor(Group, levels = c("ART.Naive", "ART.Treated", "HIV.Negative"))
+  )
+
+# Create the filtered correlogram with exact same style as Step 5
+filtered_correlogram <- ggplot(filtered_long, aes(x = Group, y = fct_rev(factor(parameter)))) +
+  geom_tile(aes(fill = rho), color = "white", na.rm = TRUE) +
+  scale_fill_gradient2(
+    low = "blue", mid = "white", high = "red", midpoint = 0,
+    na.value = "grey90", name = "Age Correlation\n(Spearman's Rho)"
+  ) +
+  labs(
+    title = "Age Correlation with Immune Parameters (Filtered|Significant in Any Group)",
+    subtitle = "Red = positive correlation (increases with age); Blue = negative correlation (decreases with age)\nOnly parameters significant in at least one group (p < 0.05)",
+    x = "Group",
+    y = "Immune Parameter"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(size = 7),
+    axis.text.x = element_text(size = 10, face = "bold"),
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 14, face = "bold",hjust = 0.5),
+    plot.subtitle = element_text(size = 9, face = "italic",hjust = 0.5),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8)
+  )
+
+# Display in RMarkdown
+print(filtered_correlogram)
+
+# --- Export Section ---
+# Make sure export_dir exists
+if (!exists("export_dir")) export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# --- Export PDF ---
+pdf(file.path(export_dir, "Age_Correlation_Filtered_Significant.pdf"), 
+    width = 14, height = 10)
+print(filtered_correlogram)
+dev.off()
+
+# --- Export PPTX ---
+ppt <- read_pptx() %>%
+  add_slide(layout = "Title and Content", master = "Office Theme") %>%
+  ph_with(dml(ggobj = filtered_correlogram), location = ph_location_fullsize())
+
+print(ppt, target = file.path(export_dir, "Age_Correlation_Filtered_Significant.pptx"))
+```
+
+## Step 7: All Rho Values Correlogram (Significant in Any Group)
+```{r}
+# Load required libraries
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(stringr)
+library(readr)
+library(officer)
+library(rvg)
+
+# Helper to extract ALL rho values (not just significant ones)
+extract_all_rho <- function(cor_df, group_label) {
+  cor_df %>%
+    mutate(
+      rho = round(estimate, 3),  # Keep ALL values, not just significant ones
+      parameter = as.character(var2)
+    ) %>%
+    dplyr::select(parameter, rho) %>%
+    rename(!!group_label := rho)
+}
+
+# Extract ALL rho values (both significant and non-significant)
+naive_all_rho <- extract_all_rho(cor_results_artnaive, "ART.Naive")
+treated_all_rho <- extract_all_rho(cor_results_arttreated, "ART.Treated") 
+negative_all_rho <- extract_all_rho(cor_results_negative, "HIV.Negative")
+
+# Full list of unique parameters (union of all)
+all_params <- unique(c(naive_all_rho$parameter, treated_all_rho$parameter, negative_all_rho$parameter)) %>% sort()
+
+# Merge all rho values together
+all_rho_matrix <- data.frame(parameter = all_params) %>%
+  left_join(naive_all_rho, by = "parameter") %>%
+  left_join(treated_all_rho, by = "parameter") %>%
+  left_join(negative_all_rho, by = "parameter")
+
+# Load the p-value matrix
+pval_matrix <- read_csv(file.path("exports", "Combined_Pval_Correlogram_Matrix.csv"))
+
+# Filter for parameters significant in ANY group (p < 0.05)
+sig_in_any_params <- pval_matrix %>%
+  mutate(
+    sig_in_any = (ART.Naive < 0.05 | ART.Treated < 0.05 | HIV.Negative < 0.05)
+  ) %>%
+  filter(sig_in_any) %>%
+  pull(parameter)
+
+# Count how many parameters are being displayed
+param_count <- length(sig_in_any_params)
+cat("Number of parameters significant in at least one group:", param_count, "\n")
+
+# Filter the full rho matrix to include only parameters significant in any group
+filtered_all_rho <- all_rho_matrix %>%
+  filter(parameter %in% sig_in_any_params)
+
+# Convert to long format for plotting
+filtered_all_rho_long <- filtered_all_rho %>%
+  pivot_longer(cols = c("ART.Naive", "ART.Treated", "HIV.Negative"),
+               names_to = "Group", values_to = "rho") %>%
+  mutate(
+    parameter = str_replace_all(parameter, "[_\\.]", " "),
+    Group = factor(Group, levels = c("ART.Naive", "ART.Treated", "HIV.Negative"))
+  )
+
+# Join with p-values to track significance
+filtered_all_rho_long <- filtered_all_rho_long %>%
+  left_join(
+    pval_matrix %>%
+      filter(parameter %in% sig_in_any_params) %>%
+      pivot_longer(cols = c("ART.Naive", "ART.Treated", "HIV.Negative"),
+                   names_to = "Group", values_to = "p_value"),
+    by = c("parameter", "Group")
+  ) %>%
+  mutate(
+    significant = p_value < 0.05,
+    # Add significance level symbols
+    sig_symbol = case_when(
+      p_value < 0.001 ~ "***",
+      p_value < 0.01  ~ "**",
+      p_value < 0.05  ~ "*",
+      TRUE           ~ ""
+    )
+  )
+
+# Create the correlogram showing ALL rho values (no gray cells)
+all_rho_sig_any_correlogram <- ggplot(filtered_all_rho_long, aes(x = Group, y = fct_rev(factor(parameter)))) +
+  geom_tile(aes(fill = rho), color = "white", size = 0.5) +
+  # Add significance symbols to mark significant correlations
+  geom_text(aes(label = sig_symbol), size = 3, color = "black", fontface = "bold") +
+  scale_fill_gradient2(
+    low = "blue", mid = "white", high = "red", midpoint = 0,
+    name = "Spearman's Correlation\nwith Age (rho)\n\nRed = Positive correlation\n(increases with age)\n\nBlue = Negative correlation\n(decreases with age)"
+  ) +
+  labs(
+    title = "Age-Associated Changes in Immune Parameters (All Values)",
+    subtitle = paste0(
+      "Parameters significant in at least one group (p < 0.05, n=", param_count, ")\n",
+      "All correlation values displayed regardless of significance"
+    ),
+    x = "HIV Status Group",
+    y = "Immune Parameter"
+  ) +
+   # Force aspect ratio to make square tiles
+  coord_fixed() +
+  labs(
+    title = "Age-Associated Changes in Immune Parameters (Square Cells)",
+    subtitle = paste0(
+      "Parameters significant in at least one group (p < 0.05, n=", param_count, ")\n",
+      "All correlation values displayed regardless of significance\n"
+    ),
+    x = "HIV Status Group",
+    y = "Immune Parameter"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(size = 7),
+    axis.text.x = element_text(size = 10, face = "bold", angle = 90, hjust = 1,vjust = 0.5),
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 14, face = "bold",hjust = 0.5),
+    plot.subtitle = element_text(size = 9,hjust = 0.5),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8),
+    legend.position = "right"
+  )
+
+# Display in RMarkdown
+print(all_rho_sig_any_correlogram)
+
+# --- Export Section ---
+export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# --- Export PDF ---
+pdf(file.path(export_dir, "Age_Correlation_SigAny_All_Values.pdf"), 
+    width = 14, height = 10)
+print(all_rho_sig_any_correlogram)
+dev.off()
+
+# --- Export PNG ---
+png(file.path(export_dir, "Age_Correlation_SigAny_All_Values.png"),
+    width = 3000, height = 2400, res = 300)
+print(all_rho_sig_any_correlogram)
+dev.off()
+
+# --- Export PPTX ---
+ppt <- read_pptx() %>%
+  add_slide(layout = "Title and Content", master = "Office Theme") %>%
+  ph_with(dml(ggobj = all_rho_sig_any_correlogram), location = ph_location_fullsize())
+
+print(ppt, target = file.path(export_dir, "Age_Correlation_SigAny_All_Values.pptx"))
+
+# Print summary of significance patterns
+sig_pattern <- filtered_all_rho_long %>%
+  group_by(parameter) %>%
+  summarize(
+    significant_in_all_groups = all(significant),
+    preserved_direction = length(unique(sign(rho[!is.na(rho)]))) <= 1,
+    groups_significant = paste(Group[significant], collapse = ", "),
+    .groups = 'drop'
+  )
+
+cat("\nSummary of significance patterns for parameters significant in any group:\n")
+cat("Parameters significant in all groups:", sum(sig_pattern$significant_in_all_groups), "\n")
+cat("Parameters with preserved direction across groups:", sum(sig_pattern$preserved_direction), "\n")
+```
+
+
+## Step 8: Correlogram of HIV-Negative Significant Parameters Across All Groups
+```{r}
+# Load the correlation and p-value matrices
+cor_matrix <- read_csv(file.path("exports", "Combined_Rho_Correlogram_Matrix.csv"))
+pval_matrix <- read_csv(file.path("exports", "Combined_Pval_Correlogram_Matrix.csv"))
+
+# Filter for parameters significant in HIV-Negative group (p < 0.05)
+hiv_neg_sig_params <- pval_matrix %>%
+  filter(HIV.Negative < 0.05) %>%
+  pull(parameter)
+
+# Create filtered correlation matrix with only HIV-Negative significant parameters
+hiv_neg_sig_matrix <- cor_matrix %>%
+  filter(parameter %in% hiv_neg_sig_params)
+
+# Count how many parameters are being displayed
+param_count <- length(hiv_neg_sig_params)
+cat("Number of parameters significant in HIV-Negative group:", param_count, "\n")
+
+# Convert to long format for plotting
+hiv_neg_sig_long <- hiv_neg_sig_matrix %>%
+  pivot_longer(cols = -parameter, names_to = "Group", values_to = "rho") %>%
+  mutate(
+    parameter = str_replace_all(parameter, "[_\\.]", " "),
+    Group = factor(Group, levels = c("ART.Naive", "ART.Treated", "HIV.Negative"))
+  )
+
+# Joining with p-values to identify significant cells across all groups
+hiv_neg_sig_long <- hiv_neg_sig_long %>%
+  left_join(
+    pval_matrix %>%
+      filter(parameter %in% hiv_neg_sig_params) %>%
+      pivot_longer(cols = c("ART.Naive", "ART.Treated", "HIV.Negative"),
+                  names_to = "Group", values_to = "p_value"),
+    by = c("parameter", "Group")
+  ) %>%
+  mutate(significant = p_value < 0.05)
+
+# Create the correlogram for HIV-Negative significant parameters
+hiv_neg_correlogram <- ggplot(hiv_neg_sig_long, aes(x = Group, y = fct_rev(factor(parameter)))) +
+  geom_tile(aes(fill = rho), color = "white", na.rm = TRUE) +
+  scale_fill_gradient2(
+    low = "blue", mid = "white", high = "red", midpoint = 0,
+    na.value = "grey90", name = "Age Correlation\n(Spearman's Rho)"
+  ) +
+  labs(
+    title = "Age Correlation with Parameters Significant in HIV-Negative Group",
+    subtitle = "Red = positive correlation (increases with age); Blue = negative correlation (decreases with age)\nShowing how these parameters behave across all HIV groups",
+    x = "Group",
+    y = "Immune Parameter"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(size = 7),
+    axis.text.x = element_text(size = 10, face = "bold"),
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 14, face = "bold",hjust = 0.5),
+    plot.subtitle = element_text(size = 9, face = "italic",hjust = 0.5),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8)
+  )
+
+# Display in RMarkdown
+print(hiv_neg_correlogram)
+
+# --- Export Section ---
+# Make sure export_dir exists
+if (!exists("export_dir")) export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# --- Export PDF ---
+pdf(file.path(export_dir, "Age_Correlation_HIVNeg_Significant.pdf"), 
+    width = 14, height = 10)
+print(hiv_neg_correlogram)
+dev.off()
+
+# --- Export PNG ---
+png(file.path(export_dir, "Age_Correlation_HIVNeg_Significant.png"),
+    width = 3000, height = 2400, res = 300)
+print(hiv_neg_correlogram)
+dev.off()
+
+# --- Export PPTX ---
+ppt <- read_pptx() %>%
+  add_slide(layout = "Title and Content", master = "Office Theme") %>%
+  ph_with(dml(ggobj = hiv_neg_correlogram), location = ph_location_fullsize())
+
+print(ppt, target = file.path(export_dir, "Age_Correlation_HIVNeg_Significant.pptx"))
+
+# Print summary of significance patterns
+sig_pattern <- hiv_neg_sig_long %>%
+  group_by(parameter) %>%
+  summarize(
+    significant_in_all = all(significant),
+    preserved_direction = length(unique(sign(rho))) == 1,
+    groups_significant = paste(Group[significant], collapse = ", ")
+  )
+
+cat("\nSummary of significance patterns for HIV-Negative significant parameters:\n")
+cat("Parameters significant in all groups:", sum(sig_pattern$significant_in_all), "\n")
+cat("Parameters with preserved direction across groups:", sum(sig_pattern$preserved_direction), "\n")
+```
+## Step 9: Square-shaped correlogram of HIV-Negative Significant Parameters Across All Groups
+```{r}
+# Load the correlation and p-value matrices
+cor_matrix <- read_csv(file.path("exports", "Combined_Rho_Correlogram_Matrix.csv"))
+pval_matrix <- read_csv(file.path("exports", "Combined_Pval_Correlogram_Matrix.csv"))
+
+# Filter for parameters significant in HIV-Negative group (p < 0.05)
+hiv_neg_sig_params <- pval_matrix %>%
+  filter(HIV.Negative < 0.05) %>%
+  pull(parameter)
+
+# Create filtered correlation matrix with only HIV-Negative significant parameters
+hiv_neg_sig_matrix <- cor_matrix %>%
+  filter(parameter %in% hiv_neg_sig_params)
+
+# Count how many parameters are being displayed
+param_count <- length(hiv_neg_sig_params)
+cat("Number of parameters significant in HIV-Negative group:", param_count, "\n")
+
+# Convert to long format for plotting
+hiv_neg_sig_long <- hiv_neg_sig_matrix %>%
+  pivot_longer(cols = -parameter, names_to = "Group", values_to = "rho") %>%
+  mutate(
+    parameter = str_replace_all(parameter, "[_\\.]", " "),
+    Group = factor(Group, levels = c("ART.Naive", "ART.Treated", "HIV.Negative"))
+  )
+
+# Joining with p-values to identify significant cells across all groups
+hiv_neg_sig_long <- hiv_neg_sig_long %>%
+  left_join(
+    pval_matrix %>%
+      filter(parameter %in% hiv_neg_sig_params) %>%
+      pivot_longer(cols = c("ART.Naive", "ART.Treated", "HIV.Negative"),
+                  names_to = "Group", values_to = "p_value"),
+    by = c("parameter", "Group")
+  ) %>%
+  mutate(significant = p_value < 0.05)
+
+# Create the correlogram for HIV-Negative significant parameters with square tiles
+square_hiv_neg_correlogram <- ggplot(hiv_neg_sig_long, aes(x = Group, y = fct_rev(factor(parameter)))) +
+  geom_tile(aes(fill = rho), color = "white", na.rm = TRUE) +
+  scale_fill_gradient2(
+    low = "blue", mid = "white", high = "red", midpoint = 0,
+    na.value = "grey90", name = "Age Correlation\n(Spearman's Rho)"
+  ) +
+  labs(
+    title = "Age Correlation with Parameters Significant in HIV-Negative Group (Square Tiles)",
+    subtitle = "Red = positive correlation (increases with age); Blue = negative correlation (decreases with age)\nShowing how these parameters behave across all HIV groups",
+    x = "Group",
+    y = "Immune Parameter"
+  ) +
+  # Force aspect ratio to make square tiles
+  coord_fixed() +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(size = 7),
+    axis.text.x = element_text(size = 10, face = "bold", angle = 90, hjust = 1),
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 14, face = "bold",hjust = 0.5),
+    plot.subtitle = element_text(size = 9, face = "italic",hjust = 0.5),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8)
+  )
+
+# Display in RMarkdown
+print(square_hiv_neg_correlogram)
+
+# --- Export Section ---
+# Make sure export_dir exists
+if (!exists("export_dir")) export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# --- Export PDF ---
+pdf(file.path(export_dir, "Age_Correlation_HIVNeg_Significant_Square.pdf"), 
+    width = 10, height = 10)  # Equal dimensions for square aspect ratio
+print(square_hiv_neg_correlogram)
+dev.off()
+
+# --- Export PNG ---
+png(file.path(export_dir, "Age_Correlation_HIVNeg_Significant_Square.png"),
+    width = 2400, height = 2400, res = 300)  # Equal dimensions for square tiles
+print(square_hiv_neg_correlogram)
+dev.off()
+
+# --- Export PPTX ---
+ppt <- read_pptx() %>%
+  add_slide(layout = "Title and Content", master = "Office Theme") %>%
+  ph_with(dml(ggobj = square_hiv_neg_correlogram), location = ph_location_fullsize())
+
+print(ppt, target = file.path(export_dir, "Age_Correlation_HIVNeg_Significant_Square.pptx"))
+
+# Print summary of significance patterns (same as before)
+sig_pattern <- hiv_neg_sig_long %>%
+  group_by(parameter) %>%
+  summarize(
+    significant_in_all = all(significant),
+    preserved_direction = length(unique(sign(rho))) == 1,
+    groups_significant = paste(Group[significant], collapse = ", ")
+  )
+
+cat("\nSummary of significance patterns for HIV-Negative significant parameters:\n")
+cat("Parameters significant in all groups:", sum(sig_pattern$significant_in_all), "\n")
+cat("Parameters with preserved direction across groups:", sum(sig_pattern$preserved_direction), "\n")
+```
+## Step 10: Correlogram – All Rho Values (No Gray Cells)
+```{r}
+# Load required libraries
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(stringr)
+library(readr)
+library(officer)
+library(rvg)
+
+# Helper to extract ALL rho values (not just significant ones)
+extract_all_rho <- function(cor_df, group_label) {
+  cor_df %>%
+    mutate(
+      rho = round(estimate, 3),  # Keep ALL values, not just significant ones
+      parameter = as.character(var2)
+    ) %>%
+    dplyr::select(parameter, rho) %>%
+    rename(!!group_label := rho)
+}
+
+# Extract ALL rho values (both significant and non-significant)
+naive_all_rho <- extract_all_rho(cor_results_artnaive, "ART.Naive")
+treated_all_rho <- extract_all_rho(cor_results_arttreated, "ART.Treated") 
+negative_all_rho <- extract_all_rho(cor_results_negative, "HIV.Negative")
+
+# Full list of unique parameters (union of all)
+all_params <- unique(c(naive_all_rho$parameter, treated_all_rho$parameter, negative_all_rho$parameter)) %>% sort()
+
+# Merge all rho values together
+all_rho_matrix <- data.frame(parameter = all_params) %>%
+  left_join(naive_all_rho, by = "parameter") %>%
+  left_join(treated_all_rho, by = "parameter") %>%
+  left_join(negative_all_rho, by = "parameter")
+
+# Export this matrix with ALL values
+write_csv(all_rho_matrix, file.path("exports", "ALL_Rho_Values_Matrix.csv"))
+
+# Now filter for only HIV-Negative significant parameters
+# First, load the p-value matrix
+pval_matrix <- read_csv(file.path("exports", "Combined_Pval_Correlogram_Matrix.csv"))
+
+# Filter for parameters significant in HIV-Negative group (p < 0.05)
+hiv_neg_sig_params <- pval_matrix %>%
+  filter(HIV.Negative < 0.05) %>%
+  pull(parameter)
+
+# Count parameters
+param_count <- length(hiv_neg_sig_params)
+cat("Number of parameters significant in HIV-Negative group:", param_count, "\n")
+
+# Filter the full rho matrix to include only HIV-Negative significant parameters
+filtered_all_rho <- all_rho_matrix %>%
+  filter(parameter %in% hiv_neg_sig_params)
+
+# Convert to long format for plotting
+filtered_all_rho_long <- filtered_all_rho %>%
+  pivot_longer(cols = c("ART.Naive", "ART.Treated", "HIV.Negative"),
+               names_to = "Group", values_to = "rho") %>%
+  mutate(
+    parameter = str_replace_all(parameter, "[_\\.]", " "),
+    Group = factor(Group, levels = c("ART.Naive", "ART.Treated", "HIV.Negative"))
+  )
+
+# Join with p-values to track significance
+filtered_all_rho_long <- filtered_all_rho_long %>%
+  left_join(
+    pval_matrix %>%
+      filter(parameter %in% hiv_neg_sig_params) %>%
+      pivot_longer(cols = c("ART.Naive", "ART.Treated", "HIV.Negative"),
+                   names_to = "Group", values_to = "p_value"),
+    by = c("parameter", "Group")
+  ) %>%
+  mutate(significant = p_value < 0.05)
+
+# Create the correlogram showing ALL rho values (no gray cells)
+all_rho_correlogram <- ggplot(filtered_all_rho_long, aes(x = Group, y = fct_rev(factor(parameter)))) +
+  geom_tile(aes(fill = rho), color = "white", size = 0.5) +
+  # Add asterisks to mark significant correlations
+  geom_text(data = filter(filtered_all_rho_long, significant), 
+            aes(label = "*"), 
+            size = 4, color = "black", fontface = "bold") +
+  scale_fill_gradient2(
+    low = "blue", mid = "white", high = "red", midpoint = 0,
+    name = "Spearman's Correlation\nwith Age (rho)\n\nRed = Positive correlation\n(increases with age)\n\nBlue = Negative correlation\n(decreases with age)\n\n* = Statistically significant\n(p < 0.05)"
+  ) +
+  labs(
+    title = "Age-Associated Changes in Immune Parameters Across HIV Status Groups",
+    subtitle = "Parameters shown were significant in HIV-Negative group (p < 0.05)\nAll correlation values displayed regardless of significance\nAsterisks (*) indicate statistically significant correlations",
+    x = "HIV Status Group",
+    y = "Immune Parameter"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(size = 7),
+    axis.text.x = element_text(size = 10, face = "bold"),
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 14, face = "bold",hjust = 0.5),
+    plot.subtitle = element_text(size = 9, face = "italic",hjust = 0.5),
+    legend.title = element_text(size = 9),
+    legend.text = element_text(size = 8),
+    legend.key.height = unit(1.5, "cm")
+  )
+
+# Display in RMarkdown
+print(all_rho_correlogram)
+
+# --- Export Section ---
+export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# --- Export PDF ---
+pdf(file.path(export_dir, "Age_Correlation_HIVNeg_All_Values.pdf"), 
+    width = 14, height = 10)
+print(all_rho_correlogram)
+dev.off()
+
+# --- Export PNG ---
+png(file.path(export_dir, "Age_Correlation_HIVNeg_All_Values.png"),
+    width = 3000, height = 2400, res = 300)
+print(all_rho_correlogram)
+dev.off()
+
+# --- Export PPTX ---
+ppt <- read_pptx() %>%
+  add_slide(layout = "Title and Content", master = "Office Theme") %>%
+  ph_with(dml(ggobj = all_rho_correlogram), location = ph_location_fullsize())
+
+print(ppt, target = file.path(export_dir, "Age_Correlation_HIVNeg_All_Values.pptx"))
+```
+## Step 11: Correlogram – All Rho Values (No Gray Cells, Square Format)
+```{r}
+# Load required libraries
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(stringr)
+library(readr)
+library(officer)
+library(rvg)
+
+# First, let's redo the correlation matrix creation but WITHOUT masking for significance
+# Helper to extract ALL rho values (not just significant ones)
+extract_all_rho <- function(cor_df, group_label) {
+  cor_df %>%
+    mutate(
+      rho = round(estimate, 3),  # Keep ALL values, not just significant ones
+      parameter = as.character(var2)
+    ) %>%
+    dplyr::select(parameter, rho) %>%
+    rename(!!group_label := rho)
+}
+
+# Extract ALL rho values (both significant and non-significant)
+naive_all_rho <- extract_all_rho(cor_results_artnaive, "ART.Naive")
+treated_all_rho <- extract_all_rho(cor_results_arttreated, "ART.Treated") 
+negative_all_rho <- extract_all_rho(cor_results_negative, "HIV.Negative")
+
+# Full list of unique parameters (union of all)
+all_params <- unique(c(naive_all_rho$parameter, treated_all_rho$parameter, negative_all_rho$parameter)) %>% sort()
+
+# Merge all rho values together
+all_rho_matrix <- data.frame(parameter = all_params) %>%
+  left_join(naive_all_rho, by = "parameter") %>%
+  left_join(treated_all_rho, by = "parameter") %>%
+  left_join(negative_all_rho, by = "parameter")
+
+# Export this matrix with ALL values
+write_csv(all_rho_matrix, file.path("exports", "ALL_Rho_Values_Matrix.csv"))
+
+# Now filter for only HIV-Negative significant parameters
+# First, load the p-value matrix
+pval_matrix <- read_csv(file.path("exports", "Combined_Pval_Correlogram_Matrix.csv"))
+
+# Filter for parameters significant in HIV-Negative group (p < 0.05)
+hiv_neg_sig_params <- pval_matrix %>%
+  filter(HIV.Negative < 0.05) %>%
+  pull(parameter)
+
+# Count parameters
+param_count <- length(hiv_neg_sig_params)
+cat("Number of parameters significant in HIV-Negative group:", param_count, "\n")
+
+# Filter the full rho matrix to include only HIV-Negative significant parameters
+filtered_all_rho <- all_rho_matrix %>%
+  filter(parameter %in% hiv_neg_sig_params)
+
+# Convert to long format for plotting
+filtered_all_rho_long <- filtered_all_rho %>%
+  pivot_longer(cols = c("ART.Naive", "ART.Treated", "HIV.Negative"),
+               names_to = "Group", values_to = "rho") %>%
+  mutate(
+    parameter = str_replace_all(parameter, "[_\\.]", " "),
+    Group = factor(Group, levels = c("ART.Naive", "ART.Treated", "HIV.Negative"))
+  )
+
+# Join with p-values to track significance
+filtered_all_rho_long <- filtered_all_rho_long %>%
+  left_join(
+    pval_matrix %>%
+      filter(parameter %in% hiv_neg_sig_params) %>%
+      pivot_longer(cols = c("ART.Naive", "ART.Treated", "HIV.Negative"),
+                   names_to = "Group", values_to = "p_value"),
+    by = c("parameter", "Group")
+  ) %>%
+  mutate(
+    significant = p_value < 0.05,
+    # Add asterisks for significance
+    sig_symbol = case_when(
+      p_value < 0.001 ~ "***",
+      p_value < 0.01  ~ "**", 
+      p_value < 0.05  ~ "*",
+      TRUE           ~ ""
+    )
+  )
+
+# Calculate mean rho values for labeling
+mean_rho_values <- filtered_all_rho_long %>%
+  group_by(Group) %>%
+  summarize(
+    mean_rho = round(mean(rho, na.rm = TRUE), 3),
+    median_rho = round(median(rho, na.rm = TRUE), 3),
+    min_rho = round(min(rho, na.rm = TRUE), 3),
+    max_rho = round(max(rho, na.rm = TRUE), 3)
+  )
+
+# Create the correlogram showing ALL rho values (no gray cells) with square tiles
+all_rho_correlogram <- ggplot(filtered_all_rho_long, aes(x = Group, y = fct_rev(factor(parameter)))) +
+  geom_tile(aes(fill = rho), color = "white", size = 0.5) +
+  # Optional: Add significance asterisks as text
+  geom_text(aes(label = sig_symbol), size = 3, color = "black") +
+  scale_fill_gradient2(
+    low = "blue", mid = "white", high = "red", midpoint = 0,
+    name = "Age Correlation\n(Spearman's Rho)",
+    guide = guide_colorbar(
+      title.position = "top",
+      barheight = 10,
+      barwidth = 1
+    )
+  ) +
+  labs(
+    title = "Age-Related Immune Parameter Changes Across HIV Groups",
+    subtitle = paste0(
+      "Showing parameters significant in HIV-negative individuals (p < 0.05, n=", param_count, ")\n",
+      "Red = positive correlation (increases with age); Blue = negative correlation (decreases with age)\n"
+    ),
+    x = "HIV Status Group",
+    y = "Immune Parameter",
+    caption = paste0(
+      "Values represent Spearman's correlation coefficient (ρ) between age and each immune parameter.\n",
+      "All correlation values shown regardless of significance."
+    )
+  ) +
+  # Force aspect ratio to make square tiles (like in Step 8)
+  coord_fixed() +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(size = 7),
+    axis.text.x = element_text(size = 10, face = "bold", angle = 90, hjust = 1, vjust = 0.5),
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 14, face = "bold",hjust = 0.5),
+    plot.subtitle = element_text(size = 9,hjust = 0.5),
+    plot.caption = element_text(size = 8, hjust = 0),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8),
+    legend.position = "right"
+  )
+
+# Display in RMarkdown
+print(all_rho_correlogram)
+
+# --- Export Section ---
+export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# --- Export PDF ---
+pdf(file.path(export_dir, "Age_Correlation_HIVNeg_All_Values_Square.pdf"), 
+    width = 10, height = 10)  # Equal dimensions for square aspect
+print(all_rho_correlogram)
+dev.off()
+
+# --- Export PNG ---
+png(file.path(export_dir, "Age_Correlation_HIVNeg_All_Values_Square.png"),
+    width = 2400, height = 2400, res = 300)  # Equal dimensions
+print(all_rho_correlogram)
+dev.off()
+
+# --- Export PPTX ---
+ppt <- read_pptx() %>%
+  add_slide(layout = "Title and Content", master = "Office Theme") %>%
+  ph_with(dml(ggobj = all_rho_correlogram), location = ph_location_fullsize())
+
+print(ppt, target = file.path(export_dir, "Age_Correlation_HIVNeg_All_Values_Square.pptx"))
+
+# Print a summary of the data
+cat("\nSummary of correlation values by group:\n")
+print(mean_rho_values)
+
+# Print count of significant correlations by group
+sig_counts <- filtered_all_rho_long %>%
+  group_by(Group) %>%
+  summarize(
+    `Total Parameters` = n(),
+    `Significant (p<0.05)` = sum(significant, na.rm = TRUE),
+    `Percent Significant` = round(sum(significant, na.rm = TRUE) / n() * 100, 1)
+  )
+
+cat("\nSignificant correlation counts by group:\n")
+print(sig_counts)
+```
+
+
+## Step 12: Summary of Significant Age-Associated Parameters:
+```{r}
+# Combine all correlation results and label the groups
+combined_res <- bind_rows(
+  cor_results_artnaive   %>% mutate(Group = "ART-Naive"),
+  cor_results_arttreated %>% mutate(Group = "ART-Treated"),
+  cor_results_negative   %>% mutate(Group = "HIV-Negative")
+)
+
+# Filter both var1 == Age_years or var2 == Age_years
+age_corr <- combined_res %>%
+  filter((var1 == "Age_years" | var2 == "Age_years") & p.value < 0.05) %>%
+  mutate(
+    Parameter = ifelse(var1 == "Age_years", var2, var1),
+    Direction = ifelse(estimate > 0, "Increase with age", "Decrease with age")
+  ) %>%
+  arrange(desc(abs(estimate)))
+
+# Calculate summary numbers
+n_sig <- nrow(age_corr)
+n_inc <- sum(age_corr$Direction == "Increase with age")
+n_dec <- sum(age_corr$Direction == "Decrease with age")
+group_counts <- age_corr %>% count(Group)
+direction_by_group <- age_corr %>% group_by(Group, Direction) %>% summarise(N = n(), .groups = 'drop')
+
+# Summary Text
+cat("### Key Findings from Age Correlation Analysis\n")
+cat("-", n_sig, "immune parameters significantly correlate with age (p < 0.05) across all groups.\n")
+cat("- Of these,", n_inc, "increase with age and", n_dec, "decrease with age.\n\n")
+
+cat("**Breakdown by Group:**\n")
+print(knitr::kable(group_counts, caption = "Number of Age-Associated Parameters by HIV Group"))
+
+cat("\n**Direction of Change by Group:**\n")
+print(knitr::kable(direction_by_group, caption = "Direction of Age-Related Changes by Group"))
+
+cat("\n**Top Increasing Parameters:**\n")
+age_corr %>%
+  filter(Direction == "Increase with age") %>%
+  slice_head(n = 3) %>%
+  mutate(label = paste0("- ", Parameter, " (rho = ", round(estimate, 2), ", Group = ", Group, ")")) %>%
+  pull(label) %>%
+  cat(sep = "\n")
+
+cat("\n\n**Top Decreasing Parameters:**\n")
+age_corr %>%
+  filter(Direction == "Decrease with age") %>%
+  slice_head(n = 3) %>%
+  mutate(label = paste0("- ", Parameter, " (rho = ", round(estimate, 2), ", Group = ", Group, ")")) %>%
+  pull(label) %>%
+  cat(sep = "\n")
+
+# Add summary of the three visualizations
+cat("\n\n**Summary of Visualizations:**\n")
+cat("1. **Complete Correlogram (Step 5)**: Shows all immune parameters and their age correlations across all HIV groups.\n")
+cat("2. **Filtered Correlogram (Step 6)**: Focuses only on parameters that are significant in at least one group.\n")
+cat("3. **HIV-Negative Focused Correlogram (Step 7)**: Highlights parameters significant in HIV-negative subjects and shows how these patterns may be preserved or disrupted in HIV+ groups.\n")
+
+cat("\n\n**Interpretation:**\n")
+cat("These results highlight specific immune markers whose expression changes as children age, with potential differences in immunological maturation between ART-naïve, ART-treated, and HIV-negative groups.\n")
+cat("The higher number of associations in ART-treated children may suggest treatment-related modulation of age-dependent immune development.\n")
+cat("Parameters significant in HIV-negative children but showing different patterns in HIV+ groups may represent disrupted normal aging processes due to infection or treatment.\n")
+cat("These findings can guide future research into age-adaptive treatment strategies and biomarker development.\n")
+
+# Export summary as text file
+export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+sink(file.path(export_dir, "Age_Correlation_Summary.txt"))
+cat("SUMMARY OF AGE CORRELATION ANALYSIS\n")
+cat("===================================\n\n")
+cat(n_sig, "immune parameters significantly correlate with age (p < 0.05) across all groups.\n")
+cat("Of these,", n_inc, "increase with age and", n_dec, "decrease with age.\n\n")
+
+cat("Breakdown by Group:\n")
+cat("- ART-Naive:", group_counts$n[group_counts$Group == "ART-Naive"], "parameters\n")
+cat("- ART-Treated:", group_counts$n[group_counts$Group == "ART-Treated"], "parameters\n")
+cat("- HIV-Negative:", group_counts$n[group_counts$Group == "HIV-Negative"], "parameters\n\n")
+
+cat("Direction of Change:\n")
+for(i in 1:nrow(direction_by_group)) {
+  cat("- ", direction_by_group$Group[i], ": ", 
+      direction_by_group$N[i], " parameters ", 
+      tolower(direction_by_group$Direction[i]), "\n", sep="")
+}
+cat("\n")
+
+cat("Top Increasing Parameters:\n")
+age_corr %>%
+  filter(Direction == "Increase with age") %>%
+  slice_head(n = 5) %>%
+  mutate(label = paste0("- ", Parameter, " (rho = ", round(estimate, 2), ", Group = ", Group, ")")) %>%
+  pull(label) %>%
+  cat(sep = "\n")
+cat("\n")
+
+cat("Top Decreasing Parameters:\n")
+age_corr %>%
+  filter(Direction == "Decrease with age") %>%
+  slice_head(n = 5) %>%
+  mutate(label = paste0("- ", Parameter, " (rho = ", round(estimate, 2), ", Group = ", Group, ")")) %>%
+  pull(label) %>%
+  cat(sep = "\n")
+sink()
+```

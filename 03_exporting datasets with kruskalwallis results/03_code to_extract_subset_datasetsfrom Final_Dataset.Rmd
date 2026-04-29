@@ -1,0 +1,452 @@
+---
+title: "02_code to_extract_subset_datasetsfrom Final_Dataset"
+author: "Amol Prakah"
+date: "2025-04-13"
+output: html_document
+---
+```{r setup, include=FALSE}
+
+# Set global chunk options
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 14,
+  fig.height = 10,
+  error = TRUE
+)
+
+# Load and install missing packages
+required_packages <- unique(c(
+  "readxl", "dplyr", "ggplot2", "FSA", "rstatix",
+  "knitr", "tidyr", "readr", "dunn.test", "ggpubr",
+  "naniar", "kableExtra", "skimr", "corrplot", "forcats", "car", "stats", "mice", "mutoss",
+  "circlize", "viridis", "RColorBrewer", "pheatmap", "grid", "igraph", "tidyverse", "survival", "survminer", "VIM",
+  "openxlsx", "xgboost", "fgsea", "glmnet", "pROC", "aod", "caret", "limma", "caTools", "e1071", 
+  "robustbase", "Biobase", "randomForest", "data.table", "googledrive", "mlr", "SHAPforxgboost", 
+  "parallel", "parallelMap", "doParallel", "shapviz", "ggcorrplot", "reshape2", "ggraph", "corrr", "multtest", "psych",
+  "webshot", "webshot2", "gt", "officer", "rvg"
+))
+
+# Install missing packages
+new_packages <- required_packages[!(required_packages %in% installed.packages()[, "Package"])]
+if (length(new_packages)) install.packages(new_packages)
+
+# Load libraries
+invisible(lapply(required_packages, library, character.only = TRUE))
+
+# Install PhantomJS if not already installed
+if (!webshot::is_phantomjs_installed()) {
+  webshot::install_phantomjs()
+}
+
+
+```
+
+## Data Import
+This code imports the data from CSV format. The dataset contains immune parameters from the Perinatal HIV study for children under 5 years with different HIV statuses.
+```{r}
+# Read the dataset
+file_path <- "Final_Dataset.csv"  # Make sure this CSV is in your working directory
+
+# Read the CSV file
+df <- read_csv(file_path)
+
+# View the first few rows of the dataset
+dim(df)
+```
+## HIV Category Conversion
+This code converts the HIV.Category variable from numeric (1, 2, 3) to meaningful factor labels ("HIV Negative", "ART Naïve", "ART Treated") for better interpretation in subsequent analyses.
+
+```{r hiv_category}
+# Check HIV categories and sample sizes
+table(df$HIV.Category)
+
+# Convert HIV.Category to factor with proper labels
+df$HIV.Category <- factor(df$HIV.Category, 
+                         levels = c(1, 2, 3), 
+                         labels = c("HIV Negative", "ART Naïve", "ART Treated"))
+
+# Verify conversion
+table(df$HIV.Category)
+```
+
+## Define Immune Parameters List
+This code defines the comprehensive list of immune parameters to be analyzed. These parameters represent various aspects of immune function and will be tested for differences across HIV categories.
+
+```{r immune_params_dynamic}
+# Ensure df exists before selecting variables
+if (exists("df")) {
+  # Identify column indices for the range
+  start_var <- "sCD14_x10.6_pg.ml"
+  end_var <- "p11_NK_PD1.p."
+
+  start_idx <- which(names(df) == start_var)
+  end_idx <- which(names(df) == end_var)
+
+  # Ensure both variables are found
+  if (length(start_idx) == 1 && length(end_idx) == 1 && start_idx <= end_idx) {
+    immune_params <- names(df)[start_idx:end_idx]
+    
+    # Exclude problematic variables
+    immune_params <- setdiff(immune_params, c("calculated Ki67 total in CD8", "calculated Ki67 total in CD4"))
+  } else {
+    stop("Start or end variable not found, or in incorrect order.")
+  }
+
+  # Check for missing variables
+  missing_params <- setdiff(immune_params, names(df))
+  if (length(missing_params) > 0) {
+    warning("The following parameters are not in the dataset: ", paste(missing_params, collapse = ", "))
+  }
+
+  # Final confirmation (if needed)
+  cat("Number of immune parameters selected:", length(immune_params), "\n")
+} else {
+  cat("Error: Dataset 'df' not found. Ensure the dataset is loaded before defining immune parameters.\n")
+}
+
+```
+
+we have one categorical independent variable (HIV Category) with three groups (HIV-negative, ART-naïve, ART-treated), we have multiple continuous dependent variables (immune parameters) and we want to compare these parameters across the three groups.
+
+
+## Kruskal-Wallis Test with Benjamini-Krieger-Yekutieli (BKY) Correction
+This function performs Kruskal-Wallis tests for each immune parameter and calculates epsilon squared effect size to quantify the magnitude of differences between HIV categories.
+
+```{r}
+# Function to perform Kruskal-Wallis test and calculate epsilon squared
+calculate_epsilon_squared <- function(df, parameter) {
+  # Skip if parameter is not in the dataframe
+  if (!parameter %in% colnames(df)) return(NULL)
+  
+  # Define formula for Kruskal-Wallis test
+  formula <- as.formula(paste(parameter, "~ HIV.Category"))
+  
+  # Perform Kruskal-Wallis test
+  model <- kruskal.test(formula, data = df)
+  
+  # Extract H statistic and p-value
+  H <- as.numeric(model$statistic)
+  p_value <- as.numeric(model$p.value)
+  
+  # Calculate total sample size
+  n <- sum(!is.na(df[[parameter]]))
+  
+  # Calculate epsilon squared effect size
+  epsilon_squared <- H / (n - 1)
+  
+  # Interpret effect size magnitude
+  effect_size <- if(epsilon_squared < 0.01) {
+    "Small"
+  } else if(epsilon_squared >= 0.01 & epsilon_squared < 0.06) {
+    "Moderate"
+  } else {
+    "Large"
+  }
+  
+  return(data.frame(
+    Parameter = parameter,
+    P_value = p_value,
+    Epsilon_Squared = epsilon_squared,
+    Effect_Size = effect_size,
+    Total_N = n
+  ))
+}
+
+```
+
+## Running Kruskal-Wallis Tests
+Here we apply the Kruskal-Wallis test to all immune parameters to determine which parameters show significant differences across HIV categories.
+```{r}
+# Run Kruskal-Wallis test for all immune parameters
+kw_results <- lapply(immune_params, function(param) calculate_epsilon_squared(df, param))
+
+# Convert list to dataframe
+kw_df <- do.call(rbind, kw_results)
+
+# View initial results
+print(kw_df)
+```
+
+## Significant Kruskal-Wallis Test Results (p < 0.05)
+```{r}
+# Set significance threshold
+alpha <- 0.05
+
+# Ensure kw_df exists and contains the P_value column
+if (!exists("kw_df")) {
+  stop("Error: kw_df does not exist!")
+} else if (!"P_value" %in% colnames(kw_df)) {
+  stop("Error: P_value column not found in kw_df!")
+}
+
+# Filter results with p-value < alpha
+sign_kw_results <- kw_df[kw_df$P_value < alpha, ]
+
+# Display number of significant parameters
+cat("\nNumber of significant parameters after Kruskal-Wallis:", nrow(sign_kw_results), "\n")
+
+# Display significant results as a nicely formatted table
+kable(sign_kw_results, caption = "Parameters showing significance after Kruskal-Wallis Test (p < 0.05)")
+
+```
+we've identified 53 immune parameters that show statistically significant differences (p < 0.05) across HIV status groups before multiple testing correction. This could suggests widespread immune disruption in HIV-infected children.The p-values indicate the probability that the observed differences between groups occurred by chance. Lower p-values suggest stronger evidence against the null hypothesis (which states there are no differences between groups).All significant parameters show "Large" effect sizes (epsilon squared > 0.06), indicating that the differences between groups are substantial and likely clinically relevant - not just statistically significant.
+
+## Significant Kruskal-Wallis Test Results (p < 0.1)
+```{r}
+# Set significance threshold
+alpha <- 0.1
+
+# Ensure kw_df exists and contains the P_value column
+if (!exists("kw_df")) {
+  stop("Error: kw_df does not exist!")
+} else if (!"P_value" %in% colnames(kw_df)) {
+  stop("Error: P_value column not found in kw_df!")
+}
+
+# Filter results with p-value < alpha
+sign_0.1_kw_results <- kw_df[kw_df$P_value < alpha, ]
+
+# Display number of significant parameters
+cat("\nNumber of significant parameters after Kruskal-Wallis (p < 0.1):", nrow(sign_0.1_kw_results), "\n")
+
+# Display significant results as a nicely formatted table
+kable(sign_0.1_kw_results, caption = "Parameters showing significance after Kruskal-Wallis Test (p < 0.1)")
+
+```
+we've identified 66 immune parameters that show statistically significant differences (p < 0.1) across HIV status groups before multiple testing correction. This could suggests widespread immune disruption in HIV-infected children.
+
+## Implementing BKY Multiple Step-Down Functions
+BKY is an advanced multiple testing correction method that controls the false discovery rate (FDR) when performing many statistical tests simultaneously.
+More powerful than traditional Benjamini-Hochberg, especially with dependent tests.
+why? - we are testing a large number of immune parameters (100+), Without correction, about 5% would appear significant by chance alone.
+BKY helps identify truly disrupted immune parameters while controlling false positives
+```{r}
+# Helper function for step-down p-value adjustment
+multiple.down.adjust <- function(sorted, m) {
+  adjusted <- rep(NA, m)
+  temp.max <- sorted[1]
+  
+  for (i in 1:m) {
+    temp <- min(sorted[i] * (m + 1 - i) / (i * (1 - sorted[i])), 1)
+    if (temp >= temp.max) {
+      temp.max <- temp
+    }
+    adjusted[i] <- temp.max
+  }
+  
+  return(adjusted)
+}
+
+# Main multi-stage step-down function
+multiple.down <- function(pValues, alpha) {
+  sorted <- sort(pValues)
+  ranks <- rank(pValues)
+  m <- length(pValues)
+  
+  if(alpha > 0.5) warning('FDR is not controlled when q > 0.5')
+  
+  criticals <- sapply(1:m, function(i) alpha * i / (m - i * (1 - alpha) + 1))
+  indicators <- sorted < criticals # Marking p-values below the critical values
+  
+  if(!indicators[1]) {
+    cutoff <- list(cutoff = 0, cut.index = 0)
+  } else if(all(indicators)) {
+    cutoff <- list(cutoff = sorted[m], cut.index = m)
+  } else { 
+    cut.index <- min((1:m)[!indicators]) - 1
+    cutoff <- list(cutoff = sorted[cut.index], cut.index = cut.index) 
+  }
+  
+  rejected <- sorted <= cutoff$cutoff
+  adjusted <- multiple.down.adjust(sorted, m)  
+  
+  # Return only the adjusted p-values in the original order
+  return(adjusted[ranks])
+}
+```
+
+
+## Applying Benjamini-Krieger-Yekutieli (BKY) Multiple Step-Down Correction
+```{r}
+# Apply BKY and BH corrections to Kruskal-Wallis results
+if (!is.null(kw_df) && nrow(kw_df) > 0) {
+  # Apply BKY Multiple Step-Down correction
+  kw_df$P_adj_BKY <- multiple.down(kw_df$P_value, alpha = 0.05)
+  
+  # Apply Benjamini-Hochberg (BH) correction
+  kw_df$P_adj_BH <- p.adjust(kw_df$P_value, method = "BH")
+  
+  # Format p-values for display
+  kw_df$P_value_fmt <- formatC(kw_df$P_value, format = "f", digits = 6)
+  kw_df$P_adj_BKY_fmt <- formatC(kw_df$P_adj_BKY, format = "f", digits = 6)
+  kw_df$P_adj_BH_fmt <- formatC(kw_df$P_adj_BH, format = "f", digits = 6)
+  
+  # Flag significant parameters
+  kw_df$Significant_raw <- ifelse(kw_df$P_value < 0.05, "Yes", "No")
+  kw_df$Significant_BH <- ifelse(kw_df$P_adj_BH < 0.05, "Yes", "No")
+  kw_df$Significant_BKY <- ifelse(kw_df$P_adj_BKY < 0.05, "Yes", "No")
+  
+  # Count number of significant parameters under each method
+  n_raw <- sum(kw_df$P_value < 0.05)
+  n_bh <- sum(kw_df$P_adj_BH < 0.05)
+  n_bky <- sum(kw_df$P_adj_BKY < 0.05)
+  
+  cat("\nNumber of significant parameters with:\n")
+  cat("- No correction (p < 0.05):", n_raw, "\n")
+  cat("- Benjamini-Hochberg correction:", n_bh, "\n") 
+  cat("- BKY Multiple Step-Down correction:", n_bky, "\n\n")
+  
+  # Extract parameters that are significant under BKY correction
+  significant_params <- kw_df$Parameter[kw_df$P_adj_BKY < 0.05]
+  
+  cat("\nNumber of significant parameters after BKY correction:", length(significant_params), "\n")
+  
+  if(length(significant_params) > 0) {
+    cat("Significant parameters:\n", paste("- ", significant_params, collapse = "\n"), "\n\n")
+  }
+}
+```
+
+
+
+## Displaying Kruskal-Wallis Results with BKY correction
+This section formats and displays the results of the Kruskal-Wallis tests with BKY correction, identifying which immune parameters differ significantly across HIV categories.
+# 1) Filter for significant parameters with BKY correction
+```{r}
+# Filter for significant parameters with BKY correction
+df_bky <- kw_df[kw_df$P_adj_BKY < 0.05, ]
+
+# Sort by adjusted BKY p-value
+#df_bky <- df_bky[order(df_bky$P_adj_BKY), ]
+
+# Display number of significant parameters
+cat("\nNumber of significant parameters with BKY correction:", nrow(df_bky), "\n")
+
+# Format columns for display
+df_bky <- df_bky[, c("Parameter", "P_value_fmt", "P_adj_BKY_fmt", "Effect_Size", "Total_N")]
+
+# Display table using kable
+kable(df_bky, caption = "Significant Parameters with (BKY Multiple Step-Down Correction)",
+      col.names = c("Parameter", "P-value", "Adjusted P-value (BKY)", "Effect Size", "Sample Size"))
+
+```
+
+# 2) Display full results with BKY correction (no significance filter)
+```{r}
+
+df_bky_all <- kw_df[, c("Parameter", "P_value_fmt", "P_adj_BKY_fmt", "Effect_Size", "Total_N")]
+
+# Display number of significant parameters
+cat("\nNumber of all parameters with BKY correction:", nrow(df_bky_all), "\n")
+
+# Display table of all parameters
+kable(
+  df_bky_all,
+  caption = "Table 2: All Parameters with BKY (Benjamini-Krieger-Yekutieli) Adjusted P-values",
+  col.names = c("Parameter", "P-value", "Adjusted P-value (BKY)", "Effect Size", "Sample Size")
+)
+```
+
+
+# Export Subset Datasets
+### we will export subsets of dataset for heatmaps, correlations and other viz.
+
+## Filtering and Exporting Significant Immune Parameters Based on Kruskal-Wallis Test:
+
+This R code checks for the existence of df (a data frame containing patient data) and sign_kw_results (a data frame with results from a Kruskal-Wallis test). If both exist and sign_kw_results contains a column named Parameter (which lists significantly different immune parameters), the code extracts those parameter names. It then selects these significant parameters along with PIA and HIV.Category columns from df, creates a new subset, and saves it as a CSV file named significant_kw_immuneparams_0.05.csv. The script also verifies that all selected columns exist in df, and provides clear error messages if any are missing.
+```{r}
+# Ensure df and sign_kw_results are available
+if (exists("df") && exists("sign_kw_results")) {
+  
+  # Check if 'sign_kw_results' contains the columns with significant parameters
+  if ("Parameter" %in% colnames(sign_kw_results)) {
+    
+    # Extract the significant parameter names (assuming 'Parameter' column holds the names)
+    significant_params <- sign_kw_results$Parameter
+    
+    # Add the PIA and HIV.Category columns to the selected columns from df
+    selected_columns <- c("PIA", "HIV.Category","Sex","Age_years","WHO_Stage","Absolute_CD4","percent_CD4","ART_years","ART.Start_age_years","HIV_log_copies.ml", significant_params)
+    
+    # Check if all selected columns exist in the dataframe df
+    missing_columns <- setdiff(selected_columns, colnames(df))
+    if (length(missing_columns) == 0) {
+      
+      # Create the new dataset by selecting the relevant columns from df
+      new_df_.05 <- df[, selected_columns, drop = FALSE]
+      
+      # Export the new dataset to a CSV file
+      write.csv(new_df_.05, "significant_kw_immuneparams_0.05.csv", row.names = FALSE)
+      
+      cat("New dataset created and saved as 'significant_kw_immuneparams_0.05.csv'.\n")
+    } else {
+      cat("Error: The following columns are missing from the dataframe:", paste(missing_columns, collapse = ", "), "\n")
+    }
+    
+  } else {
+    cat("Error: The 'Parameter' column is not found in sign_kw_results.\n")
+  }
+  
+} else {
+  cat("Error: Ensure that both 'df' and 'sign_kw_results' are defined before creating the new dataset.\n")
+}
+
+```
+
+## Exporting Immune Parameters with Marginal Significance (p < 0.1) from Kruskal-Wallis Test:
+This R code extracts and exports a subset of data that includes immune parameters showing marginal statistical significance (p < 0.1) from a Kruskal-Wallis test. It checks if the main dataset df and the results object sign_0.1_kw_results exist and contain the required Parameter column. If valid, it combines these significant parameters with the PIA and HIV.Category columns to create a new dataset. After verifying all required columns are present in df, it exports this subset as a CSV file named pia_hivcat_significant_immuneparams_0.1.csv. Clear error messages are displayed if any elements are missing.
+
+```{r}
+# Ensure df and sign_0.1_kw_results are available
+if (exists("df") && exists("sign_0.1_kw_results")) {
+  
+  # Check if 'sign_0.1_kw_results' contains the columns with significant parameters
+  if ("Parameter" %in% colnames(sign_0.1_kw_results)) {
+    
+    # Extract the significant parameter names (assuming 'Parameter' column holds the names)
+    significant_params_0.1 <- sign_0.1_kw_results$Parameter
+    
+    # Add the PIA and HIV.Category columns to the selected columns from df
+    selected_columns_0.1 <- c("PIA", "HIV.Category","Sex","Age_years","WHO_Stage","Absolute_CD4","percent_CD4","ART_years","ART.Start_age_years","HIV_log_copies.ml", significant_params_0.1)
+    
+    # Check if all selected columns exist in the dataframe df
+    missing_columns_0.1 <- setdiff(selected_columns_0.1, colnames(df))
+    if (length(missing_columns_0.1) == 0) {
+      
+      # Create the new dataset by selecting the relevant columns from df
+      new_df_0.1 <- df[, selected_columns_0.1, drop = FALSE]
+      
+      # Export the new dataset to a CSV file
+      write.csv(new_df_0.1, "significant_kw_immuneparams_0.1.csv", row.names = FALSE)
+      
+      cat("New dataset created and saved as 'significant_kw_immuneparams_0.1.csv'.\n")
+    } else {
+      cat("Error: The following columns are missing from the dataframe:", paste(missing_columns_0.1, collapse = ", "), "\n")
+    }
+    
+  } else {
+    cat("Error: The 'Parameter' column is not found in sign_0.1_kw_results.\n")
+  }
+  
+} else {
+  cat("Error: Ensure that both 'df' and 'sign_0.1_kw_results' are defined before creating the new dataset.\n")
+}
+```
+
+
+```{r}
+# For the new dataset created with p < 0.05
+cat("\nShape and size of the new dataset (p < 0.05):\n")
+cat("Number of rows:", nrow(new_df_.05), "\n")
+cat("Number of columns:", ncol(new_df_.05), "\n")
+cat("Total size (elements):", prod(dim(new_df_.05)), "\n")
+
+# For the new dataset created with p < 0.1
+cat("\nShape and size of the new dataset (p < 0.1):\n")
+cat("Number of rows:", nrow(new_df_0.1), "\n")
+cat("Number of columns:", ncol(new_df_0.1), "\n")
+cat("Total size (elements):", prod(dim(new_df_0.1)), "\n")
+
+```
+

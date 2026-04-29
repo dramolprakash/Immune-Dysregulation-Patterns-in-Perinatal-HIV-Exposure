@@ -1,0 +1,32 @@
+SUMMARY OF AGE CORRELATION ANALYSIS
+===================================
+
+60 immune parameters significantly correlate with age (p < 0.05) across all groups.
+Of these, 32 increase with age and 28 decrease with age.
+
+Breakdown by Group:
+- ART-Naive: 10 parameters
+- ART-Treated: 32 parameters
+- HIV-Negative: 18 parameters
+
+Direction of Change:
+- ART-Naive: 4 parameters decrease with age
+- ART-Naive: 6 parameters increase with age
+- ART-Treated: 13 parameters decrease with age
+- ART-Treated: 19 parameters increase with age
+- HIV-Negative: 11 parameters decrease with age
+- HIV-Negative: 7 parameters increase with age
+
+Top Increasing Parameters:
+- p10_CD19.p._CD21.p.CD27.p. (rho = 0.71, Group = ART-Treated)
+- p1_CD4.p._RO.p._CCR7.p.27.p._in.CD4 (rho = 0.69, Group = ART-Treated)
+- p10_CD19.p._IgG.p. (rho = 0.66, Group = ART-Treated)
+- p8.d0_ROp_total.IFNg (rho = 0.63, Group = ART-Treated)
+- p1_CD4.p._total.CXCR5_in.memoryCD4 (rho = 0.63, Group = ART-Treated)
+
+Top Decreasing Parameters:
+- p10_CD19.p._IgD.p. (rho = -0.82, Group = ART-Treated)
+- p10_CD19.p. (rho = -0.69, Group = ART-Naive)
+- p10_CD19.p._IgM.p. (rho = -0.66, Group = HIV-Negative)
+- p6b_RO.p._FOXP3.p..Helios.p. (rho = -0.62, Group = ART-Treated)
+- p10_CD19.p._IgM.p. (rho = -0.61, Group = ART-Treated)

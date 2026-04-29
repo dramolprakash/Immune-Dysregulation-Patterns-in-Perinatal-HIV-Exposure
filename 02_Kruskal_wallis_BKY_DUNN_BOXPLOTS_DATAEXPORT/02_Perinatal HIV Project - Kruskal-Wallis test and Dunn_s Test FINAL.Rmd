@@ -1,0 +1,925 @@
+---
+title: "Perinatal HIV Project - Kruskal-Wallis test and Dunn's Test FINAL with new master csv"
+author: "Amol Prakah"
+date: "2025-04-12"
+output: html_document
+---
+## Research question: Do children with perinatally-acquired HIV infection demonstrate immune system disruption as measured by immunological markers, and to what extent does antiretroviral therapy normalize these immune parameters compared to HIV-negative children under five years of age?"
+
+## Setup and Configuration
+This initial code block sets up the R environment by configuring global options and loading all required packages for the analysis. We load packages for data manipulation, statistical analysis, and visualization.
+```{r setup, include=FALSE}
+
+# Set global chunk options
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 14,
+  fig.height = 10,
+  error = TRUE
+)
+
+# Load and install missing packages
+required_packages <- unique(c(
+  "readxl", "dplyr", "ggplot2", "FSA", "rstatix",
+  "knitr", "tidyr", "readr", "dunn.test", "ggpubr",
+  "naniar", "kableExtra", "skimr", "corrplot", "forcats", "car", "stats", "mice", "mutoss",
+  "circlize", "viridis", "RColorBrewer", "pheatmap", "grid", "igraph", "tidyverse", "survival", "survminer", "VIM",
+  "openxlsx", "xgboost", "fgsea", "glmnet", "pROC", "aod", "caret", "limma", "caTools", "e1071", 
+  "robustbase", "Biobase", "randomForest", "data.table", "googledrive", "mlr", "SHAPforxgboost", 
+  "parallel", "parallelMap", "doParallel", "shapviz", "ggcorrplot", "reshape2", "ggraph", "corrr", "multtest", "psych",
+  "webshot", "webshot2", "gt", "officer", "rvg"
+))
+
+# Install missing packages
+new_packages <- required_packages[!(required_packages %in% installed.packages()[, "Package"])]
+if (length(new_packages)) install.packages(new_packages)
+
+# Load libraries
+invisible(lapply(required_packages, library, character.only = TRUE))
+
+# Install PhantomJS if not already installed
+if (!webshot::is_phantomjs_installed()) {
+  webshot::install_phantomjs()
+}
+
+
+```
+
+## Data Import
+This code imports the data from CSV format. The dataset contains immune parameters from the Perinatal HIV study for children under 5 years with different HIV statuses.
+```{r}
+# Read the dataset
+file_path <- "Final_Dataset.csv"  # Make sure this CSV is in your working directory
+
+# Read the CSV file
+df <- read_csv(file_path)
+
+# View the first few rows of the dataset
+dim(df)
+```
+
+## HIV Category Conversion
+This code converts the HIV.Category variable from numeric (1, 2, 3) to meaningful factor labels ("HIV Negative", "ART Naïve", "ART Treated") for better interpretation in subsequent analyses.
+
+```{r hiv_category}
+# Check HIV categories and sample sizes
+table(df$HIV.Category)
+
+# Convert HIV.Category to factor with proper labels
+df$HIV.Category <- factor(df$HIV.Category, 
+                         levels = c(1, 2, 3), 
+                         labels = c("HIV Negative", "ART Naïve", "ART Treated"))
+
+# Verify conversion
+table(df$HIV.Category)
+```
+
+## Define Immune Parameters List
+This code defines the comprehensive list of immune parameters to be analyzed. These parameters represent various aspects of immune function and will be tested for differences across HIV categories.
+
+```{r immune_params_dynamic}
+# Ensure df exists before selecting variables
+if (exists("df")) {
+  # Identify column indices for the range
+  start_var <- "sCD14_x10.6_pg.ml"
+  end_var <- "p11_NK_PD1.p."
+
+  start_idx <- which(names(df) == start_var)
+  end_idx <- which(names(df) == end_var)
+
+  # Ensure both variables are found
+  if (length(start_idx) == 1 && length(end_idx) == 1 && start_idx <= end_idx) {
+    immune_params <- names(df)[start_idx:end_idx]
+    
+    # Exclude problematic variables
+    immune_params <- setdiff(immune_params, c("calculated Ki67 total in CD8", "calculated Ki67 total in CD4"))
+  } else {
+    stop("Start or end variable not found, or in incorrect order.")
+  }
+
+  # Check for missing variables
+  missing_params <- setdiff(immune_params, names(df))
+  if (length(missing_params) > 0) {
+    warning("The following parameters are not in the dataset: ", paste(missing_params, collapse = ", "))
+  }
+
+  # Final confirmation (if needed)
+  cat("Number of immune parameters selected:", length(immune_params), "\n")
+} else {
+  cat("Error: Dataset 'df' not found. Ensure the dataset is loaded before defining immune parameters.\n")
+}
+
+```
+
+we have one categorical independent variable (HIV Category) with three groups (HIV-negative, ART-naïve, ART-treated), we have multiple continuous dependent variables (immune parameters) and we want to compare these parameters across the three groups.
+
+## Check if parametric test assumptions are met:
+```{r}
+# For each parameter
+for(param in immune_params[1:5]) { # Test first 5 as examples
+  cat("\nTesting normality for", param, "\n")
+  # Shapiro-Wilk test by group
+  df %>%
+    group_by(HIV.Category) %>%
+    summarize(
+      N = sum(!is.na(.data[[param]])),
+      Shapiro_p_value = shapiro.test(.data[[param]])$p.value
+    ) %>%
+    print()
+}
+```
+##The Shapiro-Wilk test checks if your data follows a normal distribution.
+For each test:
+The null hypothesis is that the data is normally distributed
+The p-value tells you if you should reject that hypothesis
+If p-value < 0.05, the data significantly deviates from normal distribution
+For sCD14_x10.6_pg.ml
+All groups have p-values > 0.05 (0.49, 0.14, 0.41), suggesting data is normally distributed across all HIV categories.
+For sCD163_ng.ml
+All groups have p-values > 0.05 (0.27, 0.49, 0.11), indicating no significant deviation from normality.
+For sCD40L_pg.mL
+All groups have p-values < 0.05 (8.7e-05, 4.7e-05, 0.0039), suggesting strong evidence of non-normal distribution across all categories.
+For IFABP_pg.mL
+All groups have p-values < 0.05 (9.8e-07, 1.3e-03, 2.0e-10). This strongly indicates non-normal distribution for all groups.
+For p1_CD4.p._RO.p._CCR7.p.27.p._in.CD4
+Mixed results: HIV Negative (p = 0.047) and ART Naïve (p = 0.0034) show non-normality, while ART Treated (p = 0.18) appears normal.
+→ A non-parametric test like Kruskal-Wallis is appropriate here.
+Normality assumption is violated for several immune parameters in at least one or more HIV groups (especially for sCD40L, IFABP, and p1_CD4...).
+
+## Chek Homogeneity of variances: Check using Levene's  test
+```{r}
+# For each parameter
+for(param in immune_params[1:5]) {
+  cat("\nTesting variance homogeneity for", param, "\n")
+  formula <- as.formula(paste(param, "~ HIV.Category"))
+  print(leveneTest(formula, data = df))
+}
+```
+## Levene's Test checks whether the variances (spread) of data are equal across different groups. 
+Levene's Test checks whether the variances (spread) of data are equal across different groups. This is a key assumption for parametric tests like ANOVA. A significant p-value (typically < 0.05) indicates that the assumption of equal variances is violated.
+Summary of Results:
+sCD14_x10.6_pg.ml: F = 7.7077, p = 0.00077 (***)
+→ Variances are significantly different across HIV categories. Assumption violated.
+sCD163_ng.ml: F = 6.4054, p = 0.00241 (**)
+→ Variances are significantly different. Assumption violated.
+sCD40L_pg.mL: F = 1.3362, p = 0.2675
+→ No significant difference in variances. Assumption met.
+IFABP_pg.mL: F = 1.5768, p = 0.2117
+→ No significant difference in variances. Assumption met.
+p1_CD4.p._RO.p._CCR7.p.27.p._in.CD4: F = 1.8788, p = 0.159
+→ No significant difference in variances. Assumption met.
+Interpretation:
+Two out of the five immune parameters (sCD14 and sCD163) show significantly different variances across the HIV categories, violating the assumption of homogeneity. Given this, and since all parameters are analyzed together, it is methodologically sound to proceed with a non-parametric alternative like the Kruskal-Wallis test, which does not assume equal variances.
+
+
+## Kruskal-Wallis Test with Benjamini-Krieger-Yekutieli (BKY) Correction
+This function performs Kruskal-Wallis tests for each immune parameter and calculates epsilon squared effect size to quantify the magnitude of differences between HIV categories.
+
+```{r}
+# Function to perform Kruskal-Wallis test and calculate epsilon squared
+calculate_epsilon_squared <- function(df, parameter) {
+  # Skip if parameter is not in the dataframe
+  if (!parameter %in% colnames(df)) return(NULL)
+  
+  # Define formula for Kruskal-Wallis test
+  formula <- as.formula(paste(parameter, "~ HIV.Category"))
+  
+  # Perform Kruskal-Wallis test
+  model <- kruskal.test(formula, data = df)
+  
+  # Extract H statistic and p-value
+  H <- as.numeric(model$statistic)
+  p_value <- as.numeric(model$p.value)
+  
+  # Calculate total sample size
+  n <- sum(!is.na(df[[parameter]]))
+  
+  # Calculate epsilon squared effect size
+  epsilon_squared <- H / (n - 1)
+  
+  # Interpret effect size magnitude
+  effect_size <- if(epsilon_squared < 0.01) {
+    "Small"
+  } else if(epsilon_squared >= 0.01 & epsilon_squared < 0.06) {
+    "Moderate"
+  } else {
+    "Large"
+  }
+  
+  return(data.frame(
+    Parameter = parameter,
+    P_value = p_value,
+    Epsilon_Squared = epsilon_squared,
+    Effect_Size = effect_size,
+    Total_N = n
+  ))
+}
+
+```
+
+## Running Kruskal-Wallis Tests
+Here we apply the Kruskal-Wallis test to all immune parameters to determine which parameters show significant differences across HIV categories.
+```{r}
+# Run Kruskal-Wallis test for all immune parameters
+kw_results <- lapply(immune_params, function(param) calculate_epsilon_squared(df, param))
+
+# Convert list to dataframe
+kw_df <- do.call(rbind, kw_results)
+
+# View initial results
+print(kw_df)
+```
+
+## Significant Kruskal-Wallis Test Results (p < 0.05)
+```{r}
+# Set significance threshold
+alpha <- 0.05
+
+# Ensure P_value is numeric
+kw_df$P_value <- as.numeric(kw_df$P_value)
+
+# Count total number of parameters
+total_params <- length(unique(kw_df$Parameter))
+
+# Filter significant Kruskal-Wallis results
+sign_kw_results <- kw_df[kw_df$P_value < alpha, ]
+
+# Count of KW-significant parameters
+n_sig_kw <- nrow(sign_kw_results)
+
+# Show counts in console
+cat("Total parameters tested:", total_params, "\n")
+cat("Number of significant parameters after Kruskal-Wallis:", n_sig_kw, "\n")
+
+# ---- DISPLAY in RMarkdown using kable ----
+cat("### Table: Significant Parameters after Kruskal-Wallis Test (p < 0.05)\n")
+kable(sign_kw_results,
+      caption = "Parameters showing significance after Kruskal-Wallis Test (p < 0.05)",
+      col.names = c("Parameter", "P-value", "Adjusted P-value (BKY)", "Effect Size", "Sample Size")) %>%
+  kable_styling(latex_options = "hold_position", full_width = FALSE)
+
+# ---- EXPORT as PDF with footnote ----
+gt(sign_kw_results) %>%
+  tab_header(
+    title = "Significant Parameters after Kruskal-Wallis Test",
+    subtitle = "Filtered results with p < 0.05"
+  ) %>%
+  tab_footnote(
+    footnote = paste0("Total parameters tested: ", total_params,
+                      " | KW-significant parameters: ", n_sig_kw),
+    locations = cells_title(groups = "title")
+  ) %>%
+  gtsave("significant_parameters_after_kruskal-wallis_test.pdf")
+
+# ---- EXPORT as PNG with footnote ----
+gt(sign_kw_results) %>%
+  tab_header(
+    title = "Significant Parameters after Kruskal-Wallis Test",
+    subtitle = "Filtered results with p < 0.05"
+  ) %>%
+  tab_footnote(
+    footnote = paste0("Total parameters tested: ", total_params,
+                      " | KW-significant parameters: ", n_sig_kw),
+    locations = cells_title(groups = "title")
+  ) %>%
+  gtsave("significant_parameters_after_kruskal-wallis_test.png")
+
+```
+we've identified 53 immune parameters that show statistically significant differences (p < 0.05) across HIV status groups before multiple testing correction. This could suggests widespread immune disruption in HIV-infected children.The p-values indicate the probability that the observed differences between groups occurred by chance. Lower p-values suggest stronger evidence against the null hypothesis (which states there are no differences between groups).All significant parameters show "Large" effect sizes (epsilon squared > 0.06), indicating that the differences between groups are substantial and likely clinically relevant - not just statistically significant.
+
+## Implementing BKY Multiple Step-Down Functions
+BKY is an advanced multiple testing correction method that controls the false discovery rate (FDR) when performing many statistical tests simultaneously.
+More powerful than traditional Benjamini-Hochberg, especially with dependent tests.
+why? - we are testing a large number of immune parameters (100+), Without correction, about 5% would appear significant by chance alone.
+BKY helps identify truly disrupted immune parameters while controlling false positives
+```{r}
+# Helper function for step-down p-value adjustment
+multiple.down.adjust <- function(sorted, m) {
+  adjusted <- rep(NA, m)
+  temp.max <- sorted[1]
+  
+  for (i in 1:m) {
+    temp <- min(sorted[i] * (m + 1 - i) / (i * (1 - sorted[i])), 1)
+    if (temp >= temp.max) {
+      temp.max <- temp
+    }
+    adjusted[i] <- temp.max
+  }
+  
+  return(adjusted)
+}
+
+# Main multi-stage step-down function
+multiple.down <- function(pValues, alpha) {
+  sorted <- sort(pValues)
+  ranks <- rank(pValues)
+  m <- length(pValues)
+  
+  if(alpha > 0.5) warning('FDR is not controlled when q > 0.5')
+  
+  criticals <- sapply(1:m, function(i) alpha * i / (m - i * (1 - alpha) + 1))
+  indicators <- sorted < criticals # Marking p-values below the critical values
+  
+  if(!indicators[1]) {
+    cutoff <- list(cutoff = 0, cut.index = 0)
+  } else if(all(indicators)) {
+    cutoff <- list(cutoff = sorted[m], cut.index = m)
+  } else { 
+    cut.index <- min((1:m)[!indicators]) - 1
+    cutoff <- list(cutoff = sorted[cut.index], cut.index = cut.index) 
+  }
+  
+  rejected <- sorted <= cutoff$cutoff
+  adjusted <- multiple.down.adjust(sorted, m)  
+  
+  # Return only the adjusted p-values in the original order
+  return(adjusted[ranks])
+}
+```
+
+
+## Applying Benjamini-Krieger-Yekutieli (BKY) Multiple Step-Down Correction
+```{r}
+# Apply BKY and BH corrections to Kruskal-Wallis results
+if (!is.null(kw_df) && nrow(kw_df) > 0) {
+  # Apply BKY Multiple Step-Down correction
+  kw_df$P_adj_BKY <- multiple.down(kw_df$P_value, alpha = 0.05)
+  
+  # Apply Benjamini-Hochberg (BH) correction
+  kw_df$P_adj_BH <- p.adjust(kw_df$P_value, method = "BH")
+  
+  # Format p-values for display
+  kw_df$P_value_fmt <- formatC(kw_df$P_value, format = "f", digits = 6)
+  kw_df$P_adj_BKY_fmt <- formatC(kw_df$P_adj_BKY, format = "f", digits = 6)
+  kw_df$P_adj_BH_fmt <- formatC(kw_df$P_adj_BH, format = "f", digits = 6)
+  
+  # Flag significant parameters
+  kw_df$Significant_raw <- ifelse(kw_df$P_value < 0.05, "Yes", "No")
+  kw_df$Significant_BH <- ifelse(kw_df$P_adj_BH < 0.05, "Yes", "No")
+  kw_df$Significant_BKY <- ifelse(kw_df$P_adj_BKY < 0.05, "Yes", "No")
+  
+  # Count number of significant parameters under each method
+  n_raw <- sum(kw_df$P_value < 0.05)
+  n_bh <- sum(kw_df$P_adj_BH < 0.05)
+  n_bky <- sum(kw_df$P_adj_BKY < 0.05)
+  
+  cat("\nNumber of significant parameters with:\n")
+  cat("- No correction (p < 0.05):", n_raw, "\n")
+  cat("- Benjamini-Hochberg correction:", n_bh, "\n") 
+  cat("- BKY Multiple Step-Down correction:", n_bky, "\n\n")
+  
+  # Extract parameters that are significant under BKY correction
+  significant_params <- kw_df$Parameter[kw_df$P_adj_BKY < 0.05]
+  
+  cat("\nNumber of significant parameters after BKY correction:", length(significant_params), "\n")
+  
+  if(length(significant_params) > 0) {
+    cat("Significant parameters:\n", paste("- ", significant_params, collapse = "\n"), "\n\n")
+  }
+}
+```
+
+
+## Displaying Kruskal-Wallis Results with BKY correction
+This section formats and displays the results of the Kruskal-Wallis tests with BKY correction, identifying which immune parameters differ significantly across HIV categories.
+# 1) Filter for significant parameters with BKY correction
+```{r}
+# Ensure P_adj_BKY is numeric
+kw_df$P_adj_BKY <- as.numeric(kw_df$P_adj_BKY)
+
+# Count total parameters
+total_params <- length(unique(kw_df$Parameter))
+
+# Filter for significant parameters with BKY correction
+df_bky <- kw_df[kw_df$P_adj_BKY < 0.05, ]
+
+# Count of BKY-significant parameters
+n_sig_bky <- nrow(df_bky)
+
+# Display number of significant parameters
+cat("\nTotal parameters tested:", total_params, "\n")
+cat("Number of significant parameters with BKY correction:", n_sig_bky, "\n")
+
+# Select only needed raw columns
+df_bky <- df_bky[, c("Parameter", "P_value", "P_adj_BKY", "Effect_Size", "Total_N")]
+
+# ---- DISPLAY in RMarkdown using kable (with heading above) ----
+cat("### Table: Significant Parameters with BKY Correction\n")
+kable(df_bky,
+      caption = "Significant Parameters with (BKY Multiple Step-Down Correction)",
+      col.names = c("Parameter", "P-value", "Adjusted P-value (BKY)", "Effect Size", "Sample Size")) %>%
+  kable_styling(latex_options = "hold_position", full_width = FALSE)
+
+# ---- EXPORT as PDF with footnote ----
+gt(df_bky) %>%
+  tab_header(
+    title = "Significant Parameters with BKY Multiple Step-Down Correction",
+    subtitle = "Filtered results with Adjusted P < 0.05"
+  ) %>%
+  tab_footnote(
+    footnote = paste0("Total parameters tested: ", total_params,
+                      " | BKY-significant parameters: ", n_sig_bky),
+    locations = cells_title(groups = "title")
+  ) %>%
+  gtsave("significant_parameters_after_bky_correction.pdf")
+
+# ---- EXPORT as PNG with footnote ----
+gt(df_bky) %>%
+  tab_header(
+    title = "Significant Parameters with BKY Multiple Step-Down Correction",
+    subtitle = "Filtered results with Adjusted P < 0.05"
+  ) %>%
+  tab_footnote(
+    footnote = paste0("Total parameters tested: ", total_params,
+                      " | BKY-significant parameters: ", n_sig_bky),
+    locations = cells_title(groups = "title")
+  ) %>%
+  gtsave("significant_parameters_after_bky_correction.png")
+
+```
+
+# 2) Display full results with BKY correction (no significance filter)
+```{r}
+
+df_bky_all <- kw_df[, c("Parameter", "P_value_fmt", "P_adj_BKY_fmt", "Effect_Size", "Total_N")]
+
+# Display number of significant parameters
+cat("\nNumber of all parameters with BKY correction:", nrow(df_bky_all), "\n")
+
+# Display table of all parameters
+kable(
+  df_bky_all,
+  caption = "Table 2: All Parameters with BKY (Benjamini-Krieger-Yekutieli) Adjusted P-values",
+  col.names = c("Parameter", "P-value", "Adjusted P-value (BKY)", "Effect Size", "Sample Size")
+)
+```
+
+
+## 📊 Summary of Kruskal-Wallis and Multiple Testing Correction
+The Kruskal-Wallis test was applied to a total of 125 immune parameters to assess differences across HIV category groups. Out of these:
+53 parameters showed statistically significant differences with uncorrected p-values < 0.05.
+After applying the Benjamini-Hochberg (BH) correction to control the False Discovery Rate (FDR), 36 parameters remained significant (adjusted p < 0.05).
+Using the Benjamini-Krieger-Yekutieli (BKY) step-down correction, 39 parameters were identified as significant (adjusted p < 0.05).
+These results suggest that while a substantial number of parameters show group differences, multiple testing correction is essential to control for false positives. The BKY procedure, being slightly less conservative than BH, retained a few more significant findings.
+
+## ✅ Why This Is the Correct Approach
+Applying multiple testing correction methods like BH and BKY to all 125 p-values, rather than only the ones with uncorrected p < 0.05, is statistically sound and necessary. These corrections are designed to adjust for the fact that when many hypotheses are tested simultaneously, some may appear significant purely by chance. Filtering out p-values before correction undermines this goal and leads to inflated false positive rates. By correcting across the entire set of tests, we appropriately control the expected proportion of false discoveries (Type I errors), ensuring more reliable and reproducible results.
+The BKY method, in particular, offers a robust alternative under dependency structures common in biological data, making it well-suited for immunological datasets with correlated parameters.
+
+## Visualizing Significant Parameters
+Here we create a comprehensive summary table of all parameters that showed significant differences in the Kruskal-Wallis test after BKY correction, followed by individual boxplots for visual analysis. The code first counts the number of significant parameters and then computes summary statistics (mean, standard deviation, median, and quartiles) for each parameter, grouped by HIV category. These summary statistics are displayed in a table.For each significant parameter, a boxplot is generated to visualize its distribution across different HIV categories. The y-axis scale is dynamic, adjusting based on the range and distribution of values for each parameter, ensuring that the plot accurately represents the data for each specific parameter. The x-axis shows the different HIV categories, and the y-axis represents the values of the respective parameter. The dynamic scaling of the y-axis ensures that the distribution and spread of each parameter are
+properly visualized, making it easier to interpret the data for each individual parameter.
+
+### Dunns Pairwise is done 
+### ✅ 1 Exploratory Approach 
+1. Apply Kruskal-Wallis
+2. Select all raw p < 0.05 parameters (53)
+3. Run Dunn’s post-hoc on all 53
+4. Adjust Dunn’s pairwise p-values (e.g., using BH)
+5. ➕ Better chance of discovering interesting patterns
+6. ➖ Slightly higher risk of false positives (if not careful with pairwise p-value correction)
+
+
+# ✅ Version 1 ased on 53 raw Kruskal-Wallis significant parameters:
+
+### Block 1: Filter KW-significant parameters (raw p < 0.05)
+
+```{r}
+# Version 1: Exploratory Approach using raw KW p-values
+
+# Ensure numeric p-values
+kw_df$P_value <- as.numeric(kw_df$P_value)
+
+# Filter raw KW significant parameters (p < 0.05)
+kw_sig_raw <- kw_df %>%
+  dplyr::filter(P_value < 0.05) %>%
+  dplyr::select(Parameter, P_value)
+
+# Store counts
+total_params_v1 <- length(unique(kw_df$Parameter))
+sig_params_v1 <- nrow(kw_sig_raw)
+
+cat("Version 2 - Total parameters tested:", total_params_v1, "\n")
+cat("Version 2 - Parameters with KW p < 0.05:", sig_params_v1, "\n")
+
+
+```
+
+### Block 2: Run Dunn’s test on raw KW-significant parameters
+```{r}
+library(rstatix)
+
+# Initialize empty list
+dunn_results_list_v1 <- list()
+
+# Run Dunn’s test on 53 parameters
+for (param in kw_sig_raw$Parameter) {
+  dunn_result <- df %>%
+    dunn_test(as.formula(paste(param, "~ HIV.Category")), p.adjust.method = "BH") %>%
+    mutate(Parameter = param)
+  
+  dunn_results_list_v1[[param]] <- dunn_result
+}
+
+# Combine all Dunn’s results
+dunn_all_v1 <- bind_rows(dunn_results_list_v1)
+
+
+```
+
+### Block 3 (Check HIV.Category values)
+```{r}
+unique(df$HIV.Category)
+table(df$HIV.Category, useNA = "always")
+levels(df$HIV.Category)
+
+
+```
+
+
+### Block 4: Visualize and Export Boxplots (Version 1)
+```{r}
+library(ggpubr)
+library(ggplot2)
+library(tibble)
+
+# Maintain consistent factor levels
+df$HIV.Category <- forcats::fct_relevel(df$HIV.Category,
+                                        "ART Naïve", "ART Treated", "HIV Negative")
+
+# Output folder
+if (!dir.exists("KW_Annotated_Boxplots_v1")) dir.create("KW_Annotated_Boxplots_v1")
+
+# Initialize trackers
+plotted_params <- c()
+skipped_params <- data.frame(Parameter = character(), Reason = character(), stringsAsFactors = FALSE)
+
+# Loop through KW p < 0.05 parameters
+for (param in kw_sig_raw$Parameter) {
+
+  data_subset <- df %>%
+    filter(!is.na(.data[[param]]), !is.na(HIV.Category)) %>%
+    mutate(HIV.Category = droplevels(HIV.Category))
+
+  if (nrow(data_subset) < 5) {
+    skipped_params <- rbind(skipped_params, data.frame(Parameter = param, Reason = "Too few observations"))
+    next
+  }
+
+  dunn_param_results <- dunn_results_list_v1[[param]]
+  if (is.null(dunn_param_results)) {
+    skipped_params <- rbind(skipped_params, data.frame(Parameter = param, Reason = "Dunn’s test failed"))
+    next
+  }
+
+  dunn_param_results <- dunn_param_results %>%
+    mutate(p_signif = case_when(
+      p.adj < 0.001 ~ "***",
+      p.adj < 0.01 ~ "**",
+      p.adj < 0.05 ~ "*",
+      TRUE ~ "ns"
+    ))
+
+  comparisons_list <- Map(c, dunn_param_results$group1, dunn_param_results$group2)
+  p_values <- dunn_param_results$p.adj
+  comparison_labels <- dunn_param_results$p_signif
+  max_y <- max(data_subset[[param]], na.rm = TRUE)
+  y_positions <- max_y + seq_along(comparisons_list) * (max_y * 0.1)
+
+  ann_data <- tibble(
+    group1 = sapply(comparisons_list, `[[`, 1),
+    group2 = sapply(comparisons_list, `[[`, 2),
+    p.adj = p_values,
+    p.signif = comparison_labels,
+    y.position = y_positions
+  )
+
+  kw_pval <- kw_df %>% filter(Parameter == param) %>% pull(P_value)
+  kw_pval_label <- formatC(kw_pval, format = "e", digits = 2)
+
+  p <- ggboxplot(data_subset,
+                 x = "HIV.Category", y = param,
+                 fill = "HIV.Category", palette = "jco", add = "jitter") +
+    stat_pvalue_manual(ann_data, label = "p.signif", hide.ns = FALSE) +
+    labs(
+      title = paste("Dunn’s Post-Hoc Test:", param),
+      subtitle = paste0("Kruskal-Wallis p = ", kw_pval_label,
+                        " | Adjusted pairwise p-values (Dunn’s test)"),
+      x = "HIV Category", y = param
+    ) +
+    theme_minimal() +
+    theme(
+      plot.title = element_text(size = 12, face = "bold"),
+      axis.text.x = element_text(size = 10, face = "bold"),
+      axis.title.x = element_text(size = 10, face = "bold"),
+      axis.title.y = element_text(size = 10, face = "bold"),
+      legend.position = "none",
+      panel.grid.major = element_blank(),
+      panel.grid.minor = element_blank(),
+      panel.background = element_blank(),
+      plot.background = element_blank(),
+      axis.line = element_line(color = "black")
+    ) +
+    ylim(NA, max(y_positions) * 1.1)
+
+  print(p)
+  ggsave(paste0("KW_Annotated_Boxplots_v1/", param, ".pdf"), plot = p, width = 10, height = 6)
+  ggsave(paste0("KW_Annotated_Boxplots_v1/", param, ".png"), plot = p, width = 10, height = 6)
+
+  plotted_params <- c(plotted_params, param)
+}
+
+```
+
+### Block 4B: Grouped Dunn Boxplots by Prefix
+```{r}
+library(patchwork)
+if (!dir.exists("KW_Annotated_Boxplots_Grouped")) dir.create("KW_Annotated_Boxplots_Grouped")
+
+grouped_params <- split(kw_sig_raw$Parameter, substr(kw_sig_raw$Parameter, 1, 4))
+
+for (prefix in sort(names(grouped_params))) {
+  group_plots <- list()
+
+  for (param in grouped_params[[prefix]]) {
+    if (!(param %in% plotted_params)) next
+
+    data_subset <- df %>%
+      filter(!is.na(.data[[param]]), !is.na(HIV.Category)) %>%
+      mutate(HIV.Category = droplevels(HIV.Category))
+
+    dunn_param_results <- dunn_results_list_v1[[param]]
+    if (is.null(dunn_param_results)) next
+
+    dunn_param_results <- dunn_param_results %>%
+      mutate(p_signif = case_when(
+        p.adj < 0.001 ~ "***",
+        p.adj < 0.01 ~ "**",
+        p.adj < 0.05 ~ "*",
+        TRUE ~ "ns"
+      ))
+
+    comparisons_list <- Map(c, dunn_param_results$group1, dunn_param_results$group2)
+    p_values <- dunn_param_results$p.adj
+    comparison_labels <- dunn_param_results$p_signif
+    max_y <- max(data_subset[[param]], na.rm = TRUE)
+    y_positions <- max_y + seq_along(comparisons_list) * (max_y * 0.1)
+
+    ann_data <- tibble(
+      group1 = sapply(comparisons_list, `[[`, 1),
+      group2 = sapply(comparisons_list, `[[`, 2),
+      p.adj = p_values,
+      p.signif = comparison_labels,
+      y.position = y_positions
+    )
+
+    kw_pval <- kw_df %>% filter(Parameter == param) %>% pull(P_value)
+    kw_pval_label <- ifelse(length(kw_pval) == 0, "NA", formatC(kw_pval, format = "e", digits = 2))
+
+    p <- ggboxplot(data_subset,
+                   x = "HIV.Category", y = param,
+                   fill = "HIV.Category", palette = "jco", add = "jitter") +
+      stat_pvalue_manual(ann_data, label = "p.signif", hide.ns = FALSE) +
+      labs(
+        title = paste("Dunn’s Post-Hoc Test:", param),
+        subtitle = paste0("Kruskal-Wallis p = ", kw_pval_label,
+                          " | Adjusted pairwise p-values (Dunn’s test)"),
+        x = "HIV Category", y = param
+      ) +
+      theme_minimal() +
+      theme(
+        plot.title = element_text(size = 12, face = "bold"),
+        axis.text.x = element_text(size = 10, face = "bold"),
+        axis.title.x = element_text(size = 10, face = "bold"),
+        axis.title.y = element_text(size = 10, face = "bold"),
+        legend.position = "none",
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        panel.background = element_blank(),
+        plot.background = element_blank(),
+        axis.line = element_line(color = "black")
+      ) +
+      ylim(NA, max(y_positions) * 1.1)
+
+    group_plots[[param]] <- p
+  }
+
+  if (length(group_plots) > 0) {
+    combined <- wrap_plots(group_plots, ncol = 2)
+    ggsave(paste0("KW_Annotated_Boxplots_Grouped/Group_", prefix, ".pdf"),
+           combined, width = 14, height = 8)
+    ggsave(paste0("KW_Annotated_Boxplots_Grouped/Group_", prefix, ".png"),
+           combined, width = 14, height = 8)
+  }
+}
+
+# ✅ Summary report
+cat("\nSummary of raw p < 0.05 KW-significant parameters (n =", nrow(kw_sig_raw), "):\n")
+cat("✔️  Plotted:", length(plotted_params), "\n")
+cat("❌ Skipped:", nrow(skipped_params), "\n\n")
+
+if (nrow(skipped_params) > 0) {
+  print(skipped_params)
+}
+
+```
+
+### Block 5:Before the PowerPoint blocks, define a plotting function:
+```{r}
+generate_dunn_plot <- function(param) {
+  data_subset <- df %>%
+    filter(!is.na(.data[[param]]), !is.na(HIV.Category)) %>%
+    mutate(HIV.Category = droplevels(HIV.Category))
+
+  dunn_param_results <- dunn_results_list_v1[[param]] %>%
+    mutate(
+      p_signif = case_when(
+        p.adj < 0.001 ~ "***",
+        p.adj < 0.01  ~ "**",
+        p.adj < 0.05  ~ "*",
+        TRUE ~ "ns"
+      )
+    )
+
+  comparisons_list <- Map(c, dunn_param_results$group1, dunn_param_results$group2)
+  p_values <- dunn_param_results$p.adj
+  comparison_labels <- dunn_param_results$p_signif
+  max_y <- max(data_subset[[param]], na.rm = TRUE)
+  y_increment <- max_y * 0.1
+  y_positions <- max_y + seq_along(comparisons_list) * y_increment
+
+  ann_data <- tibble(
+    group1 = sapply(comparisons_list, `[[`, 1),
+    group2 = sapply(comparisons_list, `[[`, 2),
+    p.adj = p_values,
+    p.signif = comparison_labels,
+    y.position = y_positions
+  )
+
+  # Get KW p-value
+  kw_pval <- kw_df %>% filter(Parameter == param) %>% pull(P_value)
+  kw_pval_label <- formatC(kw_pval, format = "e", digits = 2)
+
+  p <- ggboxplot(data_subset,
+                 x = "HIV.Category", y = param,
+                 fill = "HIV.Category", palette = "jco", add = "jitter") +
+    stat_pvalue_manual(ann_data, label = "p.signif", hide.ns = FALSE) +
+    labs(
+      title = paste("Dunn’s Post-Hoc Test:", param),
+      subtitle = paste0("Kruskal-Wallis p = ", kw_pval_label,
+                        " | Adjusted pairwise p-values (Dunn’s test)"),
+      x = "HIV Category", y = param
+    ) +
+    theme_minimal() +
+    theme(
+      plot.title = element_text(size = 12, face = "bold"),
+      axis.text.x = element_text(size = 10, face = "bold"),
+      axis.title.x = element_text(size = 10, face = "bold"),
+      axis.title.y = element_text(size = 10, face = "bold"),
+      legend.position = "none",
+      panel.grid.major = element_blank(),
+      panel.grid.minor = element_blank(),
+      panel.background = element_blank(),
+      plot.background = element_blank(),
+      axis.line = element_line(color = "black")
+    ) +
+    ylim(NA, max(y_positions) * 1.1)
+
+  return(p)
+}
+
+```
+
+
+### Block 6: PowerPoint Export for Version 2 (After generate_dunn_plot() Function)
+```{r}
+library(officer)
+library(rvg)
+library(magick)
+
+# ============
+# PART A: Individual Plots using generate_dunn_plot()
+# ============
+
+# Multi-slide version
+doc_v1 <- read_pptx()
+
+for (param in plotted_params) {
+  p <- generate_dunn_plot(param)
+  
+  doc_v1 <- add_slide(doc_v1, layout = "Title and Content", master = "Office Theme")
+  doc_v1 <- ph_with(doc_v1, dml(ggobj = p), location = ph_location_fullsize())
+}
+
+print(doc_v1, target = "Dunn_Boxplots_Presentation_v1.pptx")
+
+
+# Zoomable single-slide version (9-column layout)
+ncol <- 9
+nrow <- ceiling(length(plotted_params) / ncol)
+slide_width <- 50
+slide_height <- 40
+cell_w <- slide_width / ncol
+cell_h <- slide_height / nrow
+
+ppt_zoom <- read_pptx() %>%
+  add_slide(layout = "Blank", master = "Office Theme")
+
+for (i in seq_along(plotted_params)) {
+  param <- plotted_params[i]
+  p <- generate_dunn_plot(param)
+
+  row <- floor((i - 1) / ncol)
+  col <- (i - 1) %% ncol
+
+  ppt_zoom <- ph_with(
+    ppt_zoom,
+    value = dml(ggobj = p),
+    location = ph_location(
+      left = col * cell_w,
+      top = row * cell_h,
+      width = cell_w,
+      height = cell_h
+    )
+  )
+}
+
+print(ppt_zoom, target = "Dunn_Boxplots_Presentation_v1_Zoomable.pptx")
+
+```
+
+### Block 6 – Part B: One PPT per Group with Title and Individual Marker Plots.
+```{r}
+library(officer)
+library(rvg)
+
+# ✅ Create output folder for group-wise PPTs
+ppt_export_dir <- "Grouped_Boxplots_PPTs"
+if (!dir.exists(ppt_export_dir)) dir.create(ppt_export_dir)
+
+# ✅ Loop over parameter groups based on first 4 letters
+grouped_params <- split(plotted_params, substr(plotted_params, 1, 4))
+
+for (prefix in sort(names(grouped_params))) {
+  params_in_group <- grouped_params[[prefix]]
+  
+  if (length(params_in_group) == 0) next  # skip empty groups
+  
+  ppt <- read_pptx()
+  
+  # ✅ Title slide
+  ppt <- add_slide(ppt, layout = "Title and Content", master = "Office Theme")
+  ppt <- ph_with(ppt,
+                 value = paste("Grouped Boxplots for Prefix:", prefix),
+                 location = ph_location_type("title"))
+  
+  # ✅ Slides for each marker in the group
+  for (param in params_in_group) {
+    plot_obj <- generate_dunn_plot(param)
+    
+    ppt <- add_slide(ppt, layout = "Title and Content", master = "Office Theme")
+    ppt <- ph_with(ppt,
+                   value = dml(ggobj = plot_obj),
+                   location = ph_location_fullsize())
+  }
+  
+  # ✅ Save the PPT in the folder
+  ppt_filename <- paste0("Grouped_Boxplots_", prefix, ".pptx")
+  print(ppt, target = file.path(ppt_export_dir, ppt_filename))
+}
+
+
+```
+
+
+### Block 7: Block 4: Export Summary Table (Version 1)
+```{r}
+library(gt)
+
+summary_v1 <- dunn_all_v1 %>%
+  dplyr::select(Parameter, group1, group2, p.adj) %>%
+  arrange(Parameter)
+
+# Optional: clean column names and format p-values
+colnames(summary_v1) <- c("Parameter", "Group 1", "Group 2", "BH-adjusted p-value")
+summary_v1$`BH-adjusted p-value` <- formatC(summary_v1$`BH-adjusted p-value`, format = "e", digits = 2)
+
+gt_summary_v1 <- gt(summary_v1) %>%
+  tab_header(
+    title = "Dunn’s Post-Hoc Comparisons (Version 2 - KW p < 0.05)",
+    subtitle = "Pairwise comparisons from Dunn’s test"
+  ) %>%
+  tab_footnote(
+    footnote = paste0("Total parameters tested: ", total_params_v1,
+                      " | Parameters with raw KW p < 0.05: ", sig_params_v1),
+    locations = cells_title(groups = "title")
+  )
+
+gtsave(gt_summary_v1, "KW_dunn_pairwise_summary_v1.pdf")
+gtsave(gt_summary_v1, "KW_dunn_pairwise_summary_v1.png")
+
+```
+
+

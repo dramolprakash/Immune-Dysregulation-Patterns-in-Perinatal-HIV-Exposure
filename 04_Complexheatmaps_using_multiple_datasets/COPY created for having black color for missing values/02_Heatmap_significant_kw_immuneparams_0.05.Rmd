@@ -1,0 +1,630 @@
+---
+title: "02_Heatmap_significant_kw_immuneparams_0.05"
+output: html_document
+---
+
+### Block 1: Setup and Configuration
+This initial code block sets up the R environment by configuring global options and loading all required packages for the analysis. We load packages for data manipulation, statistical analysis, and visualization.
+```{r setup, include=FALSE}
+
+# Set global chunk options
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 14,
+  fig.height = 10,
+  error = TRUE
+)
+
+# Load and install missing packages
+required_packages <- unique(c(
+  "readxl", "dplyr", "ggplot2", "FSA", "rstatix",
+  "knitr", "tidyr", "readr", "dunn.test", "ggpubr",
+  "naniar", "kableExtra", "skimr", "corrplot", "forcats", "car", "stats", "mice", "mutoss",
+  "circlize", "viridis", "RColorBrewer", "pheatmap", "grid", "igraph", "tidyverse", "survival", "survminer", "VIM",
+  "openxlsx", "xgboost", "fgsea", "glmnet", "pROC", "aod", "caret", "limma", "caTools", "e1071", 
+  "robustbase", "Biobase", "randomForest", "data.table", "googledrive", "mlr", "SHAPforxgboost", 
+  "parallel", "parallelMap", "doParallel", "shapviz", "ggcorrplot", "reshape2", "ggraph", "corrr", "multtest", "psych",
+  "webshot", "webshot2", "gt", "officer", "rvg","ComplexHeatmap"
+))
+
+# Install missing packages
+new_packages <- required_packages[!(required_packages %in% installed.packages()[, "Package"])]
+if (length(new_packages)) install.packages(new_packages)
+
+# Load libraries
+invisible(lapply(required_packages, library, character.only = TRUE))
+
+# Install PhantomJS if not already installed
+if (!webshot::is_phantomjs_installed()) {
+  webshot::install_phantomjs()
+}
+
+```
+
+### Block 2:Data Import
+This code imports the data from CSV format. The dataset contains immune parameters from the Perinatal HIV study for children under 5 years with different HIV statuses.
+```{r}
+# Read the dataset
+file_path <- "significant_kw_immuneparams_0.05.csv"  # Make sure this CSV is in working directory
+
+# Read the CSV file
+df <- read_csv(file_path)
+
+# View the first few rows of the dataset
+dim(df)  # Displays the dimensions of the dataset
+kable(data.frame(Dimensions = dim(df)))  # Display dimensions as a table
+
+# Check HIV.Category values
+hiv_category_table <- table(df$HIV.Category)
+kable(hiv_category_table, caption = "HIV Category Counts")  # Display HIV category counts as a table
+
+# Check for missing values in the dataset
+missing_data <- colSums(is.na(df))
+missing_data_filtered <- missing_data[missing_data > 0]
+kable(data.frame(Missing_Values = missing_data_filtered), caption = "Missing Data Summary")  # Display missing values as a table
+
+```
+### Block 3: Data Preprocessing
+This block performs two key preprocessing tasks:
+Excludes patients whose IDs (PIA) start with specific prefixes as requested by the supervisor.
+Filters immune parameters by removing any with more than 40% missing values.
+The result is a cleaned dataset and a list of immune markers suitable for downstream analysis (e.g., z-score normalization and heatmap visualization).
+```{r}
+# ✅ Step 1: Remove rows based on missing value percentage
+# Calculate percentage of missing values for each patient (row) across all columns
+patient_missing_percent <- apply(df, 1, function(x) mean(is.na(x)) * 100)
+
+# Identify patients with >60% missing values
+high_missing_patients <- which(patient_missing_percent > 60)
+patients_to_exclude <- df$PIA[high_missing_patients]
+
+# Report on the exclusion
+cat("Excluding", length(high_missing_patients), "patients with >60% missing values\n")
+if(length(high_missing_patients) > 0) {
+  cat("Patient IDs being excluded:", paste(patients_to_exclude, collapse=", "), "\n")
+}
+
+# Exclude the rows
+original_row_count <- nrow(df)
+df <- df[-high_missing_patients, ]
+cat("Total rows excluded:", original_row_count - nrow(df), "\n")
+
+# ✅ Step 2: Calculate percentage of missing values for each immune parameter
+immune_params <- colnames(df)[11:63]  # All immune parameters
+cat("First selected column:", immune_params[1], "\n")
+cat("Last selected column:", tail(immune_params, 1), "\n")
+
+missing_percent <- sapply(df[immune_params], function(x) mean(is.na(x)) * 100)
+
+# Identify immune parameters with >40% missing values
+high_missing_params <- names(missing_percent[missing_percent > 40])
+
+# Prepare a table of immune parameters with >40% missing values
+high_missing_table <- data.frame(
+  Immune_Parameter = high_missing_params,
+  Missing_Percentage = round(missing_percent[high_missing_params], 1)
+)
+
+# Display the table using kable
+cat("Immune parameters with >40% missing values (to be dropped):\n")
+kable(high_missing_table, caption = "Immune Parameters with More Than 40% Missing Values")
+
+# ✅ Step 3: Remove high-missing immune parameters and retain core variables
+cols_to_keep <- c(
+  "PIA", "HIV.Category", "Sex", "Age_years", "WHO_Stage",
+  "Absolute_CD4", "percent_CD4", "ART_years", "ART.Start_age_years",
+  "HIV_log_copies.ml",
+  setdiff(immune_params, high_missing_params)
+)
+df_clean <- df[, cols_to_keep]
+
+# Compare dataset dimensions before and after cleaning
+dim_comparison <- data.frame(
+  Dataset = c("Original", "After Row Exclusion", "Final Cleaned"),
+  Rows = c(original_row_count, nrow(df), nrow(df_clean)),
+  Columns = c(ncol(df), ncol(df), ncol(df_clean))
+)
+
+cat("\nDataset Dimensions Comparison:\n")
+kable(dim_comparison, caption = "Dataset Dimensions Throughout Cleaning Process")
+
+# Create cleaned immune marker list
+immune_params_clean <- setdiff(immune_params, high_missing_params)
+cat("\nNumber of immune parameters after cleaning:", length(immune_params_clean), "\n")
+
+# DEBUG: Show retained immune marker list
+cat("✅ Number of immune parameters retained after cleaning:", length(immune_params_clean), "\n")
+cat("First selected immune parameter:", immune_params_clean[1], "\n")
+cat("Last selected immune parameter:", tail(immune_params_clean, 1), "\n")
+
+```
+
+### Z-Scores (Standardized Values)
+
+Z-scores reflect **how far each value is from the overall mean**, in units of standard deviation.
+
+- **Standardized across all subjects**:
+  - Enables comparison across markers with different scales
+- **Pattern-focused**:
+  - Helps identify **outliers** and **clusters** across groups
+- **Distribution-aware**:
+  - Captures **relative expression patterns**
+- **Use case**:
+  - Useful for **global overview** of immune dysregulation
+  - Ideal when analyzing co-expression or clustering trends
+
+### Which to Use for Our Research?
+
+- *Fold Change** is more helpful for:
+  - Answering our central question: *To what extent does ART normalize immune function?*
+  - Comparing ART Treated vs. HIV Negative children directly
+
+- **Z-Score** is better for:
+  - Identifying **expression patterns** and **outliers**
+  - Exploring **similarities among immune markers** across all groups
+
+📌 *In summary: fold change quantifies the normalization effect, while z-scores reveal overarching dysregulation patterns.*
+
+### First we will use **Z-Score**
+
+### Block 4: Data Transformation
+```{r}
+# First use your existing z-score calculation function
+calculate_z_scores <- function(x) {
+ # Handle NA values by calculating z-scores only on non-NA values
+ if(all(is.na(x))) return(x)  # Return NA if all values are NA
+ 
+ # Calculate mean and sd on non-NA values
+ mean_val <- mean(x, na.rm = TRUE)
+ sd_val <- sd(x, na.rm = TRUE)
+ 
+ # Avoid division by zero
+ if(sd_val == 0) return(rep(0, length(x)))
+ 
+ # Calculate z-scores
+ z_scores <- (x - mean_val) / sd_val
+ return(z_scores)
+}
+# Apply z-score calculation to all immune parameters
+df_z <- df_clean
+df_z[immune_params_clean] <- lapply(df_clean[immune_params_clean], calculate_z_scores)
+# Display the summary statistics for the original data (first few parameters)
+original_summary <- summary(df_clean[, c(3:7)])
+# Display the summary statistics for the z-scored data (first few parameters)
+z_summary <- summary(df_z[, c(3:7)])
+# Display the comparison of means and standard deviations before and after z-scoring
+original_means <- sapply(df_clean[immune_params_clean[1:5]], mean, na.rm = TRUE)
+original_sds <- sapply(df_clean[immune_params_clean[1:5]], sd, na.rm = TRUE)
+z_means <- sapply(df_z[immune_params_clean[1:5]], mean, na.rm = TRUE)
+z_sds <- sapply(df_z[immune_params_clean[1:5]], sd, na.rm = TRUE)
+# Display the original and z-scored summary statistics using kable
+cat("Original data (first few parameters):\n")
+kable(original_summary, caption = "Summary of Original Data (first 5 parameters)")
+cat("\nZ-scored data (first few parameters):\n")
+kable(z_summary, caption = "Summary of Z-scored Data (first 5 parameters)")
+# Display the comparison of means and standard deviations before and after z-scoring
+comparison_means <- data.frame(
+ Parameter = immune_params_clean[1:5],
+ Original_Mean = original_means,
+ Z_Score_Mean = z_means
+)
+comparison_sds <- data.frame(
+ Parameter = immune_params_clean[1:5],
+ Original_SD = original_sds,
+ Z_Score_SD = z_sds
+)
+# Display the mean comparison using kable
+cat("\nComparison of Means (Original vs Z-scored):\n")
+kable(comparison_means, caption = "Comparison of Means (Original vs Z-scored)")
+# Display the standard deviation comparison using kable
+cat("\nComparison of Standard Deviations (Original vs Z-scored):\n")
+kable(comparison_sds, caption = "Comparison of Standard Deviations (Original vs Z-scored)")
+
+# Reorder HIV categories and sort by group and age
+df_z_ordered <- df_z %>%
+  mutate(HIV.Category = factor(HIV.Category, levels = c("ART Naïve", "ART Treated", "HIV Negative"))) %>%
+  arrange(HIV.Category, Age_years)
+
+# Create matrix: immune markers as rows, patients as columns
+immune_zscores_matrix <- as.matrix(df_z_ordered[, immune_params_clean])
+
+# Transpose the matrix
+immune_zscores_matrix <- t(immune_zscores_matrix)
+
+# Safety check before assigning colnames
+if (ncol(immune_zscores_matrix) != nrow(df_z_ordered)) {
+  stop("❌ ERROR: Column count in matrix does not match number of patients (PIA)")
+}
+
+# Assign patient IDs to columns
+colnames(immune_zscores_matrix) <- df_z_ordered$PIA
+
+# DEBUG: Confirm matrix dimensions
+cat("✅ Final matrix dimensions (markers x patients):", 
+    nrow(immune_zscores_matrix), "x", ncol(immune_zscores_matrix), "\n")
+
+```
+
+### Before Transformation
+
+- Immune parameters had **widely varying scales**:
+  - Means ranged from **1.61 to 409.04**
+  - Standard deviations ranged from **0.59 to 346.74**
+- These large differences could bias visualizations, making some parameters dominate the heatmap.'
+
+### After Z-Score Transformation
+
+-  **Mean = 0** for all parameters
+- **Standard deviation = 1** for all parameters
+
+  **Standardization** ensures:
+  - Each immune marker contributes **equally** to the heatmap
+  - Visual comparisons are not distorted by differences in measurement scales
+- **Pattern detection** becomes more reliable:
+- Z-scores highlight **relative differences** and help identify meaningful clusters or outliers
+
+### Block 5: Annotation Preparation
+```{r}
+# Create a dataframe for row annotations (patients)
+annotation_df <- data.frame(
+  HIV_Category = df_z$HIV.Category
+)
+rownames(annotation_df) <- df_z$PIA  # Use patient IDs as row names
+
+# ✅ Updated: Define HIV category colors to match 'jco' palette used in ggboxplot()
+hiv_colors <- c(
+  "ART Naïve"   = "#0073C2",  # Blue
+  "ART Treated" = "#EFC000",  # Yellow
+  "HIV Negative"= "#868686"   # Gray
+)
+
+# List for annotation color mapping
+ann_colors <- list(
+  HIV_Category = hiv_colors
+)
+
+# Display annotation structure
+cat("Row annotation structure:\n")
+print(str(annotation_df))
+
+# Display counts for each HIV category
+cat("\nCounts by HIV Category:\n")
+print(table(annotation_df$HIV_Category))
+```
+
+### Block 6: Z-Score Based Heatmap with Row Splitting by HIV Category
+This heatmap visualizes z-scored immune parameters across individual patients, grouped by HIV status.
+- Blue → White → Red scale representing low to high z-scores
+- White (z = 0) indicates average values, red/blue show deviations
+**Rows = Individual Patients** 
+- Patients are grouped into distinct heatmap sections based on their HIV status (HIV Negative, ART Naïve, ART Treated).
+**Column Clustering of Immune Parameters**:- Clusters markers with similar z-score expression patterns across the cohort.
+
+```{r}
+# Load required libraries
+library(ComplexHeatmap)
+library(circlize)
+library(RColorBrewer)
+library(grid)
+library(dplyr)
+
+# Define color palette for Z-scores
+heat_colors <- colorRamp2(
+  breaks = seq(-2, 2, length.out = 5),
+  colors = rev(brewer.pal(n = 5, name = "RdBu"))
+)
+
+# ✅ Reuse 'ann_colors' from Block 5 for HIV Category colors
+# ✅ Define top annotation using existing ann_colors
+top_anno <- HeatmapAnnotation(
+  HIV_Category = df_z_ordered$HIV.Category,
+  Age = df_z_ordered$Age_years,
+  col = list(
+    HIV_Category = ann_colors$HIV_Category,
+    Age = colorRamp2(
+      range(df_z_ordered$Age_years, na.rm = TRUE),
+      c("#F0F8FF", "#023858")
+    )
+  ),
+  annotation_name_side = "left",
+  annotation_legend_param = list(
+    HIV_Category = list(title = "HIV Category"),
+    Age = list(
+      title = "Age (years)",
+      at = pretty(range(df_z_ordered$Age_years, na.rm = TRUE)),
+      legend_direction = "vertical"
+    )
+  )
+)
+
+# Prepare Z-score matrix: immune markers as rows, patients as columns
+immune_zscores_matrix <- as.matrix(df_z_ordered[, immune_params_clean])
+immune_zscores_matrix <- t(immune_zscores_matrix)
+
+# Safety check
+if (ncol(immune_zscores_matrix) != nrow(df_z_ordered)) {
+  stop("❌ ERROR: Mismatch between matrix columns and number of patients (PIA)")
+}
+
+# Assign PIA as column names
+colnames(immune_zscores_matrix) <- df_z_ordered$PIA
+
+# DEBUG: Confirm dimensions
+cat("✅ Matrix dimensions (markers x patients):", 
+    nrow(immune_zscores_matrix), "x", ncol(immune_zscores_matrix), "\n")
+
+# ---- FIRST HEATMAP VERSION: With Immune Marker Labels ----
+hm <- Heatmap(
+  immune_zscores_matrix,
+  name = "Z-score",
+  col = heat_colors,
+  top_annotation = top_anno,
+  cluster_columns = FALSE,
+  cluster_rows = TRUE,
+  row_names_side = "left",
+  row_dend_side = "right",
+  show_column_names = FALSE,
+  show_row_names = TRUE,
+  row_names_gp = gpar(fontsize = 8),
+  column_title = "Patients grouped by HIV category (ordered by age)",
+  column_title_gp = gpar(fontsize = 14, fontface = "bold"),
+  heatmap_legend_param = list(
+    title = "Z-score",
+    at = seq(-4, 4, length.out = 5),
+    labels = c("-4", "-2", "0", "2", "4"),
+    legend_height = unit(4, "cm")
+  ),
+  na_col = "black",
+  column_split = df_z_ordered$HIV.Category
+)
+
+# Draw first heatmap
+grid.newpage()
+draw(hm,
+  heatmap_legend_side = "right",
+  annotation_legend_list = list(
+    Legend(
+      labels = "Marked grey",
+      title = "NA-Missing",
+      legend_gp = gpar(fill = "black")
+    )
+  )
+)
+
+# Add annotation text showing number of immune markers
+grid.text(
+  paste("Total immune parameters:", nrow(immune_zscores_matrix)),
+  x = unit(1, "npc") - unit(2, "mm"),
+  y = unit(1, "npc") - unit(2, "mm"),
+  just = c("right", "top"),
+  gp = gpar(fontsize = 9, fontface = "italic")
+)
+
+# ---- SECOND HEATMAP VERSION: Without Immune Marker Labels ----
+hm_nolabel <- Heatmap(
+  immune_zscores_matrix,
+  name = "Z-score",
+  col = heat_colors,
+  top_annotation = top_anno,
+  cluster_columns = FALSE,
+  cluster_rows = TRUE,
+  row_dend_side = "right",
+  row_names_side = "left",
+  show_column_names = FALSE,
+  show_row_names = FALSE,  # Disable immune marker labels
+  column_split = df_z_ordered$HIV.Category,
+  column_title = "Patients grouped by HIV category (ordered by age)",
+  column_title_gp = gpar(fontsize = 14, fontface = "bold"),
+  heatmap_legend_param = list(
+    title = "Z-score",
+    at = seq(-4, 4, length.out = 5),
+    labels = c("-4", "-2", "0", "2", "4"),
+    legend_height = unit(4, "cm")
+  ),
+  na_col = "black"
+)
+
+# Draw second heatmap
+grid.newpage()
+draw(hm_nolabel,
+  heatmap_legend_side = "right",
+  annotation_legend_list = list(
+    Legend(
+      labels = "Marked grey",
+      title = "NA-Missing",
+      legend_gp = gpar(fill = "black")
+    )
+  )
+)
+
+# Add annotation text showing number of immune markers (again)
+grid.text(
+  paste("Total immune parameters:", nrow(immune_zscores_matrix)),
+  x = unit(1, "npc") - unit(2, "mm"),
+  y = unit(1, "npc") - unit(2, "mm"),
+  just = c("right", "top"),
+  gp = gpar(fontsize = 9, fontface = "italic")
+)
+
+```
+
+### Block 7: Export Heatmap to PNG and PDF
+```{r}
+# Export directory
+export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# -------------------------------
+# Export Heatmap with Row Labels
+# -------------------------------
+# Export PNG
+png(filename = file.path(export_dir, "immune_heatmap_0.5.png"),
+    width = 2400, height = 1600, res = 300)
+draw(hm,
+  heatmap_legend_side = "right",
+  annotation_legend_list = list(
+    Legend(
+      labels = "Marked grey",
+      title = "NA-Missing",
+      legend_gp = gpar(fill = "black")
+    )
+  )
+)
+grid.text(
+  paste("Total immune parameters:", nrow(immune_zscores_matrix)),
+  x = unit(1, "npc") - unit(2, "mm"),
+  y = unit(1, "npc") - unit(2, "mm"),
+  just = c("right", "top"),
+  gp = gpar(fontsize = 9, fontface = "italic")
+)
+dev.off()
+
+# Export PDF
+pdf(file = file.path(export_dir, "immune_heatmap_0.5.pdf"),
+    width = 14, height = 10)
+draw(hm,
+  heatmap_legend_side = "right",
+  annotation_legend_list = list(
+    Legend(
+      labels = "Marked grey",
+      title = "NA-Missing",
+      legend_gp = gpar(fill = "black")
+    )
+  )
+)
+grid.text(
+  paste("Total immune parameters:", nrow(immune_zscores_matrix)),
+  x = unit(1, "npc") - unit(2, "mm"),
+  y = unit(1, "npc") - unit(2, "mm"),
+  just = c("right", "top"),
+  gp = gpar(fontsize = 9, fontface = "italic")
+)
+dev.off()
+
+# --------------------------------------
+# Export Heatmap WITHOUT Row Labels
+# --------------------------------------
+# Export PNG
+png(filename = file.path(export_dir, "immune_heatmap_0.5_nolabel.png"),
+    width = 2400, height = 1600, res = 300)
+draw(hm_nolabel,
+  heatmap_legend_side = "right",
+  annotation_legend_list = list(
+    Legend(
+      labels = "Marked grey",
+      title = "NA-Missing",
+      legend_gp = gpar(fill = "black")
+    )
+  )
+)
+grid.text(
+  paste("Total immune parameters:", nrow(immune_zscores_matrix)),
+  x = unit(1, "npc") - unit(2, "mm"),
+  y = unit(1, "npc") - unit(2, "mm"),
+  just = c("right", "top"),
+  gp = gpar(fontsize = 9, fontface = "italic")
+)
+dev.off()
+
+# Export PDF
+pdf(file = file.path(export_dir, "immune_heatmap_0.5_nolabel.pdf"),
+    width = 14, height = 10)
+draw(hm_nolabel,
+  heatmap_legend_side = "right",
+  annotation_legend_list = list(
+    Legend(
+      labels = "Marked grey",
+      title = "NA-Missing",
+      legend_gp = gpar(fill = "black")
+    )
+  )
+)
+grid.text(
+  paste("Total immune parameters:", nrow(immune_zscores_matrix)),
+  x = unit(1, "npc") - unit(2, "mm"),
+  y = unit(1, "npc") - unit(2, "mm"),
+  just = c("right", "top"),
+  gp = gpar(fontsize = 9, fontface = "italic")
+)
+dev.off()
+
+```
+### Block 8: Export Heatmap to PowerPoint
+```{r}
+library(officer)
+library(rvg)
+
+# Ensure export directory exists
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# Initialize PowerPoint
+ppt <- read_pptx()
+
+# ----------------------------
+# Slide 1: Heatmap with Labels
+# ----------------------------
+ppt <- add_slide(ppt, layout = "Title and Content", master = "Office Theme")
+ppt <- ph_with(
+  ppt,
+  value = dml(code = {
+    draw(hm,
+      heatmap_legend_side = "right",
+      annotation_legend_list = list(
+        Legend(
+          labels = "Marked grey",
+          title = "NA-Missing",
+          legend_gp = gpar(fill = "black")
+        )
+      )
+    )
+    grid.text(
+      paste("Total immune parameters:", nrow(immune_zscores_matrix)),
+      x = unit(1, "npc") - unit(2, "mm"),
+      y = unit(1, "npc") - unit(2, "mm"),
+      just = c("right", "top"),
+      gp = gpar(fontsize = 9, fontface = "italic")
+    )
+  }),
+  location = ph_location(left = 0, top = 0, width = 10, height = 7)
+)
+
+# Add title
+ppt <- ph_with(ppt, value = "Heatmap with Immune Marker Labels (p < 0.05)", location = ph_location_type("title"))
+
+# -------------------------------
+# Slide 2: Heatmap without Labels
+# -------------------------------
+ppt <- add_slide(ppt, layout = "Title and Content", master = "Office Theme")
+ppt <- ph_with(
+  ppt,
+  value = dml(code = {
+    draw(hm_nolabel,
+      heatmap_legend_side = "right",
+      annotation_legend_list = list(
+        Legend(
+          labels = "Marked grey",
+          title = "NA-Missing",
+          legend_gp = gpar(fill = "black")
+        )
+      )
+    )
+    grid.text(
+      paste("Total immune parameters:", nrow(immune_zscores_matrix)),
+      x = unit(1, "npc") - unit(2, "mm"),
+      y = unit(1, "npc") - unit(2, "mm"),
+      just = c("right", "top"),
+      gp = gpar(fontsize = 9, fontface = "italic")
+    )
+  }),
+  location = ph_location(left = 0, top = 0, width = 10, height = 7)
+)
+
+# Add title
+ppt <- ph_with(ppt, value = "Heatmap without Immune Marker Labels (p < 0.05)", location = ph_location_type("title"))
+
+# Save the PowerPoint file with version-specific filename
+print(ppt, target = file.path(export_dir, "immune_heatmap_0.05_both.pptx"))
+```
+

@@ -1,0 +1,638 @@
+---
+title: "04_Age_vs_HIV+_combined"
+output: html_document
+---
+
+## Setup and Configuration
+This initial code block sets up the R environment by configuring global options and loading all required packages for the analysis. We load packages for data manipulation, statistical analysis, and visualization.
+```{r setup, include=FALSE}
+
+# Set global chunk options
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 14,
+  fig.height = 10,
+  error = TRUE
+)
+
+# Load and install missing packages
+required_packages <- unique(c(
+  "readxl", "dplyr", "ggplot2", "FSA", "rstatix",
+  "knitr", "tidyr", "readr", "dunn.test", "ggpubr",
+  "naniar", "kableExtra", "skimr", "corrplot", "forcats", "car", "stats", "mice", "mutoss",
+  "circlize", "viridis", "RColorBrewer", "pheatmap", "grid", "igraph", "tidyverse", "survival", "survminer", "VIM",
+  "openxlsx", "xgboost", "fgsea", "glmnet", "pROC", "aod", "caret", "limma", "caTools", "e1071", 
+  "robustbase", "Biobase", "randomForest", "data.table", "googledrive", "mlr", "SHAPforxgboost", 
+  "parallel", "parallelMap", "doParallel", "shapviz", "ggcorrplot", "reshape2", "ggraph", "corrr", "multtest", "psych",
+  "webshot", "webshot2", "gt", "officer", "rvg","ComplexHeatmap","grid"
+))
+
+# Install missing packages
+new_packages <- required_packages[!(required_packages %in% installed.packages()[, "Package"])]
+if (length(new_packages)) install.packages(new_packages)
+
+# Load libraries
+invisible(lapply(required_packages, library, character.only = TRUE))
+
+# Install PhantomJS if not already installed
+if (!webshot::is_phantomjs_installed()) {
+  webshot::install_phantomjs()
+}
+
+```
+
+## Introduction
+
+This analysis explores how immune parameters change with age in HIV- Negative children. Following our previous analyses of ART-Treated and ART-naive HIV+ children, we now examine age-related immune development in HIV-Negative children
+
+### Research Question
+Do children with perinatally-acquired HIV infection who are receiving antiretroviral therapy show different patterns of immune development with age compared to untreated HIV+ children or HIV-negative children?
+
+### Statistical Approach
+We use Spearman's rank correlation (rho) to assess the relationship between age and various immune parameters. Spearman's correlation was chosen because:
+
+1. It does not assume a linear relationship between variables
+2. It is robust to outliers and non-normal distributions
+3. It measures monotonic relationships (whether parameters consistently increase or decrease with age)
+
+### Interpreting Results
+In this analysis, two key statistics are reported:
+
+- **Correlation coefficient (rho)**: Ranges from -1 to +1 and indicates:
+  - The strength of the relationship (closer to |1| = stronger correlation)
+  - The direction of the relationship (positive = increases with age, negative = decreases with age)
+  - General interpretation: |rho| < 0.3 (weak), 0.3-0.5 (moderate), 0.5-0.7 (strong), >0.7 (very strong)
+
+- **P-value**: Indicates statistical significance:
+  - p < 0.05: Statistically significant correlation
+  - p < 0.1: Suggestive correlation
+  - Lower p-values indicate greater confidence that the observed correlation represents a real relationship
+
+Missing data is handled by pairwise deletion - observations are only included in each correlation if both the age and immune parameter values are present.
+
+The following analysis identifies which immune parameters change significantly with age in HIV- Negative children, which may help understand how treatment influences normal immune development in pediatric HIV.
+
+## Step 1: Data Import and Setup for HIV+ Combined Analysis
+# This code imports the immune parameter dataset for children <5 years
+# and sets up subsets for ART-naive, ART-treated, and combined HIV+ children.
+
+```{r}
+# Read the dataset
+file_path <- "Final_Dataset.csv"  # Ensure this is in your working directory
+df <- read_csv(file_path)
+
+# View dataset size
+cat("Dataset dimensions:", dim(df)[1], "rows and", dim(df)[2], "columns\n")
+
+# Check distribution of HIV categories
+hiv_category_table <- table(df$HIV.Category)
+
+# Define labels
+category_labels <- c("ART-Treated", "ART-Naive", "HIV-Negative")
+
+# Display distribution
+kable(data.frame(
+  Category = names(hiv_category_table),
+  Count = as.integer(hiv_category_table),
+  Label = category_labels
+), caption = "Distribution of HIV Categories")
+
+# Count specific groups
+cat("Number of ART-Treated children (Category 1):", hiv_category_table["1"], "\n")
+cat("Number of ART-Naive children (Category 2):", hiv_category_table["2"], "\n")
+cat("Number of HIV-Negative children (Category 3):", hiv_category_table["3"], "\n")
+
+# Subset: Combined HIV+ Children (Category 1 and 2)
+df_hiv_positive <- df %>% 
+  filter(HIV.Category %in% c("1", "2"))
+
+cat("Number of HIV+ children (ART-naive + ART-treated):", nrow(df_hiv_positive), "\n")
+
+```
+
+## Step 2: Prepare Analysis Dataset (HIV+ Combined: ART-naive + ART-treated):
+```{r}
+## Step 2: Prepare Analysis Dataset (HIV+ Combined: ART-naive + ART-treated)
+
+# Define immune parameter columns
+immune_params <- names(df)[which(names(df) == "sCD14_x10.6_pg.ml"):which(names(df) == "p11_NK_PD1.p.")]
+
+# Exclude problematic string variables (if any)
+immune_params <- setdiff(immune_params, c("calculated Ki67 total in CD8", "calculated Ki67 total in CD4"))
+
+# Create full analysis dataset
+analysis_df <- df %>%
+  dplyr::select(
+    PIA,
+    HIV.Category,
+    Age_years,
+    ART_years,
+    ART.Start_age_years,
+    dplyr::all_of(immune_params)
+  ) %>%
+  dplyr::mutate(HIV_Status = case_when(
+    HIV.Category == 1 ~ "ART Treated",
+    HIV.Category == 2 ~ "ART Naive",
+    HIV.Category == 3 ~ "HIV Negative",
+    TRUE ~ NA_character_
+  ))
+
+# Filter to include only HIV+ children (ART-treated + ART-naive)
+hiv_positive_df <- analysis_df %>%
+  dplyr::filter(HIV.Category %in% c(1, 2))
+
+# Check structure of the filtered dataset
+cat("\nHIV+ (ART-treated + ART-naive) children dataset summary:\n")
+cat("Number of participants:", nrow(hiv_positive_df), "\n")
+cat("Age range:", round(min(hiv_positive_df$Age_years, na.rm = TRUE), 2), "to", 
+    round(max(hiv_positive_df$Age_years, na.rm = TRUE), 2), "years\n")
+
+```
+## Step 3: Calculate Spearman Correlations for Age vs. Immune Parameters
+# This step calculates Spearman correlation coefficients between age and each immune parameter
+# in HIV+ children (ART-naïve + ART-treated), along with significance and strength annotations.
+```{r}
+# Initialize results table
+cor_results_hivpositive <- data.frame(
+  parameter = character(),
+  rho = numeric(),
+  p_value = numeric(),
+  n = numeric(),
+  stringsAsFactors = FALSE
+)
+
+# Loop through immune parameters
+for (param in immune_params) {
+  temp_df <- data.frame(
+    Age = hiv_positive_df$Age_years,
+    Value = hiv_positive_df[[param]]
+  ) %>% drop_na()
+  
+  if (nrow(temp_df) >= 5) {
+    test <- cor.test(temp_df$Age, temp_df$Value, method = "spearman", exact = FALSE)
+    cor_results_hivpositive <- rbind(cor_results_hivpositive, data.frame(
+      parameter = param,
+      rho = test$estimate,
+      p_value = test$p.value,
+      n = nrow(temp_df)
+    ))
+  }
+}
+
+# Add interpretation columns
+cor_results_hivpositive <- cor_results_hivpositive %>%
+  dplyr::mutate(
+    abs_rho = abs(rho),
+    significance = case_when(
+      p_value < 0.001 ~ "***",
+      p_value < 0.01 ~ "**",
+      p_value < 0.05 ~ "*",
+      TRUE ~ "ns"
+    ),
+    direction = case_when(
+      rho > 0 ~ "Increase with age",
+      rho < 0 ~ "Decrease with age",
+      TRUE ~ "No change"
+    ),
+    strength = case_when(
+      abs_rho >= 0.7 ~ "Very strong",
+      abs_rho >= 0.5 ~ "Strong",
+      abs_rho >= 0.3 ~ "Moderate",
+      abs_rho >= 0.1 ~ "Weak",
+      TRUE ~ "Negligible"
+    )
+  ) %>%
+  arrange(desc(abs_rho))
+
+# Display results summary
+cat("Total immune parameters analyzed:", nrow(cor_results_hivpositive), "\n")
+cat("Significant parameters (p < 0.05):", sum(cor_results_hivpositive$p_value < 0.05), "\n")
+```
+## Step 4: Create Tables of Correlation Results for HIV+ Children (ART-treated + ART-naïve)
+```{r}
+
+# Load required libraries
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+library(gridExtra)
+library(grid)
+
+# Create export directory if not present
+export_dir <- "exports"
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# --- All Immune Parameters ---
+cat("### Correlation Results for All Immune Parameters in HIV+ Children (ART-naïve + ART-treated)\n\n")
+
+all_params_table <- cor_results_hivpositive %>%
+  mutate(
+    rho = round(rho, 3),
+    p_value = round(p_value, 4),
+    abs_rho = round(abs_rho, 3),
+    parameter = str_replace_all(parameter, "[._]", " ")
+  )
+
+kable(all_params_table,
+      caption = "Spearman Correlations with Age for All Immune Parameters in HIV+ Children",
+      col.names = c("Parameter", "Rho", "P-value", "n", "Abs Rho", "Sig.", "Direction", "Strength")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+
+# --- Significant Parameters ---
+cat("\n### Significant Correlation Results (p < 0.05)\n\n")
+
+sig_params_table <- all_params_table %>%
+  filter(p_value < 0.05) %>%
+  arrange(desc(abs_rho))
+cat("Total number of significant immune parameters (p < 0.05):", nrow(sig_params_table), "\n")
+
+kable(sig_params_table,
+      caption = "Significant Spearman Correlations with Age in HIV+ Children (p < 0.05)",
+      col.names = c("Parameter", "Rho", "P-value", "n", "Abs Rho", "Sig.", "Direction", "Strength")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+
+# --- Summary of Directions ---
+sig_direction_counts <- table(sig_params_table$direction)
+direction_table <- data.frame(
+  Direction = names(sig_direction_counts),
+  Count = as.integer(sig_direction_counts)
+)
+
+cat("\n### Direction of Significant Age-Related Changes\n\n")
+kable(direction_table,
+      caption = "Direction of Significant Age-Related Changes in HIV+ Children")
+
+# --- Grouped Table by Direction ---
+sig_grouped_table <- sig_params_table %>%
+  arrange(direction, desc(abs_rho))
+
+# Save CSV
+write.csv(sig_grouped_table,
+          file = file.path(export_dir, "HIVPositive_Sig_Marker_by_Age.csv"),
+          row.names = FALSE)
+
+# Save as PNG
+table_grob <- tableGrob(sig_grouped_table, rows = NULL)
+png(file.path(export_dir, "HIVPositive_Sig_Marker_by_Age.png"), width = 2400, height = 1600, res = 300)
+grid.draw(table_grob)
+dev.off()
+
+# Save as PDF
+pdf(file.path(export_dir, "HIVPositive_Sig_Marker_by_Age.pdf"), width = 14, height = 10)
+grid.draw(table_grob)
+dev.off()
+
+# --- Display Grouped Table ---
+cat("\n### Grouped Significant Parameters by Direction\n\n")
+kable(sig_grouped_table,
+      caption = "Grouped Significant Immune Parameters by Correlation Direction in HIV+ Children",
+      col.names = c("Parameter", "Rho", "P-value", "n", "Abs Rho", "Sig.", "Direction", "Strength")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+
+# Store parameter names for later use
+sig_params_05 <- sig_grouped_table$parameter
+```
+
+## Step 5: Visualization of Significant Age Correlations in HIV+ Children (Grouped by Direction + Export)
+```{r}
+## Step 5: Visualization of Significant Age Correlations in HIV+ Children (Grouped by Direction + Export)
+
+# Load required libraries
+library(ggplot2)
+library(gridExtra)
+library(dplyr)
+library(officer)
+library(rvg)
+
+# Safely reuse export_dir from Step 4 or define if not already set
+if (!exists("export_dir")) {
+  export_dir <- "exports"
+}
+if (!dir.exists(export_dir)) dir.create(export_dir)
+
+# Get significant parameter names from correlation results
+sig_params_05 <- cor_results_hivpositive %>%
+  filter(p_value < 0.05) %>%
+  pull(parameter)
+sig_params_05 <- intersect(sig_params_05, colnames(hiv_positive_df))
+
+# Define clean visual theme
+clean_theme <- theme_minimal() +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_blank(),
+    plot.background = element_blank(),
+    axis.line = element_line(color = "black"),
+    plot.title = element_text(size = 10, face = "bold"),
+    plot.subtitle = element_text(size = 8)
+  )
+
+# Plotting function
+create_age_scatter_plot <- function(param_name, df) {
+  readable_name <- gsub("_", " ", gsub("\\.", " ", param_name))
+  plot_data <- data.frame(Age = df$Age_years, Value = df[[param_name]]) %>% drop_na()
+  
+  cor_info <- cor_results_hivpositive %>% filter(parameter == param_name)
+  rho_val <- round(cor_info$rho[1], 2)
+  p_val <- cor_info$p_value[1]
+  sig <- ifelse(p_val < 0.001, "***", ifelse(p_val < 0.01, "**", ifelse(p_val < 0.05, "*", "ns")))
+  
+  ggplot(plot_data, aes(x = Age, y = Value)) +
+    geom_point(color = "blue", alpha = 0.7) +
+    geom_smooth(method = "lm", color = "red", se = TRUE) +
+    labs(
+      title = readable_name,
+      subtitle = paste0("Spearman rho = ", rho_val, " ", sig, ", p = ", round(p_val, 3)),
+      x = "Age (years)",
+      y = "Value"
+    ) +
+    clean_theme
+}
+
+# Prepare correlation table with direction
+sig_plot_df <- cor_results_hivpositive %>%
+  filter(parameter %in% sig_params_05) %>%
+  arrange(direction, desc(abs_rho)) %>%
+  mutate(direction_group = ifelse(direction == "Decrease with age", "Decreasing", "Increasing"))
+
+# Create plots by direction
+plot_list_decreasing <- lapply(
+  sig_plot_df %>% filter(direction_group == "Decreasing") %>% pull(parameter),
+  create_age_scatter_plot,
+  df = hiv_positive_df
+)
+
+plot_list_increasing <- lapply(
+  sig_plot_df %>% filter(direction_group == "Increasing") %>% pull(parameter),
+  create_age_scatter_plot,
+  df = hiv_positive_df
+)
+
+# Display in RMarkdown
+cat("## Visualizing Significant Age Correlations in HIV+ Children\n\n")
+cat("### Decreasing with Age\n")
+for (p in plot_list_decreasing) print(p)
+cat("### Increasing with Age\n")
+for (p in plot_list_increasing) print(p)
+
+# PDF export helper
+export_pdf_only <- function(plot_list, filename_base) {
+  if (length(plot_list) == 0) return()
+  file_path <- file.path(export_dir, paste0(filename_base, ".pdf"))
+  tryCatch({
+    pdf(file_path, width = 16, height = 12)
+    grid.arrange(grobs = plot_list, ncol = 2)
+    dev.off()
+  }, error = function(e) {
+    message("⚠️ Could not write PDF: ", file_path, "\nReason: ", e$message)
+  })
+}
+
+# PPTX export helper
+export_to_pptx <- function(plot_list, filename) {
+  if (length(plot_list) == 0) return()
+  ppt <- read_pptx()
+  for (p in plot_list) {
+    ppt <- add_slide(ppt, layout = "Title and Content", master = "Office Theme")
+    ppt <- ph_with(ppt, dml(ggobj = p), location = ph_location_fullsize())
+  }
+  print(ppt, target = file.path(export_dir, filename))
+}
+
+# Export plots by direction
+export_pdf_only(plot_list_decreasing, "HIVPositive_DecreasingWithAge")
+export_pdf_only(plot_list_increasing, "HIVPositive_IncreasingWithAge")
+
+export_to_pptx(plot_list_decreasing, "HIVPositive_DecreasingWithAge.pptx")
+export_to_pptx(plot_list_increasing, "HIVPositive_IncreasingWithAge.pptx")
+
+```
+
+
+## Step 6: Combined Visualization of Significant Age Correlations in HIV+ Children
+```{r}
+# Safely initialize
+significant_data <- data.frame()
+
+# Loop through each parameter
+for (param in sig_params_05) {
+  if (!param %in% colnames(hiv_positive_df)) {
+    message("Skipping param: ", param, " (not found in hiv_positive_df)")
+    next
+  }
+  
+  # Get value column
+  value_col <- hiv_positive_df[[param]]
+  if (all(is.na(value_col))) next
+  
+  param_data <- data.frame(
+    Age = hiv_positive_df$Age_years,
+    Value = value_col,
+    Parameter = param
+  ) %>% drop_na()
+  
+  if (nrow(param_data) == 0) next
+  
+  # Correlation info
+  cor_info <- cor_results_hivpositive %>% filter(parameter == param)
+  if (nrow(cor_info) == 0) next
+  
+  param_data$Correlation <- as.numeric(cor_info$rho[1])
+  param_data$PValue <- as.numeric(cor_info$p_value[1])
+  
+  # Append
+  significant_data <- rbind(significant_data, param_data)
+}
+
+# Continue if data exists
+if (nrow(significant_data) > 0) {
+  
+  # Create clean display labels
+  significant_data$ParameterLabel <- gsub("_", " ", gsub("\\.", " ", significant_data$Parameter))
+  significant_data$DisplayLabel <- paste0(significant_data$ParameterLabel, 
+                                          " (rho = ", round(significant_data$Correlation, 2), ")")
+
+  ordered_labels <- cor_results_hivpositive %>%
+    filter(p_value < 0.05, parameter %in% sig_params_05) %>%
+    arrange(desc(abs_rho)) %>%
+    mutate(label = paste0(gsub("_", " ", gsub("\\.", " ", parameter)),
+                          " (rho = ", round(rho, 2), ")")) %>%
+    pull(label)
+
+  significant_data$DisplayLabel <- factor(significant_data$DisplayLabel, levels = ordered_labels)
+
+  # --- Facet Plot ---
+  facet_plot <- ggplot(significant_data, aes(x = Age, y = Value)) +
+    geom_point(color = "purple", alpha = 0.7) +
+    geom_smooth(method = "lm", color = "orange", se = TRUE) +
+    facet_wrap(~ DisplayLabel, scales = "free_y", ncol = 2) +
+    labs(
+      title = "Age-Related Changes in Significant Immune Parameters",
+      subtitle = "HIV+ Children (p < 0.05)",
+      x = "Age (years)",
+      y = "Parameter Value"
+    ) +
+    theme_minimal() +
+    theme(
+      strip.text = element_text(size = 8),
+      axis.title = element_text(size = 10),
+      plot.title = element_text(size = 12)
+    )
+  print(facet_plot)
+
+  # --- Heatmap ---
+  significant_data$StdValue <- NA
+  for (param in unique(significant_data$Parameter)) {
+    idx <- significant_data$Parameter == param
+    significant_data$StdValue[idx] <- scale(significant_data$Value[idx])[,1]
+  }
+
+  # Create age groups (5 bins)
+  age_breaks <- seq(min(significant_data$Age, na.rm = TRUE),
+                    max(significant_data$Age, na.rm = TRUE) + 0.0001,
+                    length.out = 6)
+  significant_data$AgeGroup <- cut(significant_data$Age,
+                                   breaks = age_breaks,
+                                   labels = paste0(round(age_breaks[-6], 1), "-", round(age_breaks[-1], 1)))
+
+  # Mean z-score per param-age group
+  heat_data <- aggregate(StdValue ~ DisplayLabel + AgeGroup, data = significant_data, mean)
+
+  # Order for heatmap
+  heat_data$DisplayLabel <- factor(heat_data$DisplayLabel, levels = ordered_labels)
+
+  heatmap_plot <- ggplot(heat_data, aes(x = AgeGroup, y = DisplayLabel, fill = StdValue)) +
+    geom_tile() +
+    scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0,
+                         name = "Standardized\nValue") +
+    labs(
+      title = "Heatmap of Age-Related Changes in Immune Parameters",
+      subtitle = "HIV+ Children (p < 0.05)",
+      x = "Age Group (years)",
+      y = "Immune Parameter"
+    ) +
+    theme_minimal() +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+      axis.title = element_text(size = 10),
+      plot.title = element_text(size = 12),
+      panel.grid = element_blank()
+    )
+  print(heatmap_plot)
+
+} else {
+  cat("No significant parameters found for visualization\n")
+}
+
+```
+## Step 7: Summary Statistics and Conclusions for HIV+ Children (ART-treated + ART-naïve)
+
+
+```{r}
+# Create age groups
+hiv_positive_df$AgeGroup <- cut(
+  hiv_positive_df$Age_years,
+  breaks = c(0, 1, 2, 3, 5),
+  labels = c("0-1 year", "1-2 years", "2-3 years", "3-5 years"),
+  include.lowest = TRUE
+)
+
+# Calculate summary statistics for sig_params_05
+summary_stats <- data.frame()
+
+for (param in sig_params_05) {
+  for (age_group in levels(hiv_positive_df$AgeGroup)) {
+    age_data <- hiv_positive_df[hiv_positive_df$AgeGroup == age_group, ]
+    if (sum(!is.na(age_data[[param]])) < 3) next
+    
+    summary_stats <- rbind(summary_stats, data.frame(
+      Parameter = param,
+      AgeGroup = age_group,
+      Mean = mean(age_data[[param]], na.rm = TRUE),
+      SD = sd(age_data[[param]], na.rm = TRUE),
+      N = sum(!is.na(age_data[[param]]))
+    ))
+  }
+}
+
+# Clean parameter names
+summary_stats$Parameter <- gsub("_", " ", gsub("\\.", " ", summary_stats$Parameter))
+
+# --- Summary Table ---
+if (nrow(summary_stats) > 0) {
+  summary_stats <- summary_stats %>%
+    dplyr::mutate(Display = paste0(round(Mean, 2), " ± ", round(SD, 2), " (n=", N, ")"))
+  
+  summary_wide <- summary_stats %>%
+    dplyr::select(Parameter, AgeGroup, Display) %>%
+    tidyr::pivot_wider(names_from = AgeGroup, values_from = Display)
+  
+  # Display table
+  cat("### Summary Statistics for Significant Parameters by Age Group (HIV+ Children)\n\n")
+  kbl <- kable(summary_wide, caption = "Age-Group Means ± SD for Significant Immune Parameters (HIV+ Children)") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+  print(kbl)
+
+  # Export
+  export_dir <- "exports"
+  if (!dir.exists(export_dir)) dir.create(export_dir)
+
+  table_grob <- gridExtra::tableGrob(summary_wide, rows = NULL)
+
+  png(file.path(export_dir, "HIVPositive_Summary_Stats_Table.png"), width = 3000, height = 1800, res = 300)
+  grid.draw(table_grob)
+  dev.off()
+
+  pdf(file.path(export_dir, "HIVPositive_Summary_Stats_Table.pdf"), width = 14, height = 10)
+  grid.draw(table_grob)
+  dev.off()
+
+  ppt <- read_pptx() %>%
+    add_slide(layout = "Title and Content", master = "Office Theme") %>%
+    ph_with(dml(code = grid.draw(table_grob)), location = ph_location_fullsize())
+  print(ppt, target = file.path(export_dir, "HIVPositive_Summary_Stats_Table.pptx"))
+}
+
+# --- Conclusions ---
+conclusion_table <- sig_params_table %>%
+  arrange(direction, desc(abs_rho)) %>%
+  mutate(parameter = gsub("_", " ", gsub("\\.", " ", parameter)))
+
+cat("\n### Key Findings: Age-Related Immune Changes in HIV+ Children\n\n")
+cat("This analysis identified", nrow(conclusion_table),
+    "immune parameters that change significantly with age (p < 0.05).\n\n")
+
+increase_count <- sum(conclusion_table$direction == "Increase with age")
+decrease_count <- sum(conclusion_table$direction == "Decrease with age")
+
+cat("**Pattern of age-related changes:**\n")
+cat("-", increase_count, "parameters increase with age\n")
+cat("-", decrease_count, "parameters decrease with age\n\n")
+
+cat("**Top Increasing Parameters:**\n")
+conclusion_table %>%
+  filter(direction == "Increase with age") %>%
+  slice_head(n = 3) %>%
+  rowwise() %>%
+  mutate(text = paste0("- ", parameter, " (rho = ", round(rho, 2), ", p = ", round(p_value, 3), ")\n")) %>%
+  pull(text) %>%
+  cat()
+
+cat("\n**Top Decreasing Parameters:**\n")
+conclusion_table %>%
+  filter(direction == "Decrease with age") %>%
+  slice_head(n = 3) %>%
+  rowwise() %>%
+  mutate(text = paste0("- ", parameter, " (rho = ", round(rho, 2), ", p = ", round(p_value, 3), ")\n")) %>%
+  pull(text) %>%
+  cat()
+
+cat("\n**Implications:**\n")
+cat("These changes may reflect how pediatric HIV infection—treated or untreated—affects immune development across early childhood.\n")
+
+```
+
+

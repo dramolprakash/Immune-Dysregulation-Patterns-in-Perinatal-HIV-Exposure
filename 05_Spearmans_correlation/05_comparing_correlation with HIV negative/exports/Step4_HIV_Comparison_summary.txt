@@ -1,0 +1,8 @@
+Summary Statistics for HIV Parameter Analysis
+----------------------------------------------
+Total Preserved Parameters: 14
+Total Disrupted Parameters: 4
+
+Direction Breakdown in Preserved Group:
+  - Decrease with age : 9
+  - Increase with age : 5

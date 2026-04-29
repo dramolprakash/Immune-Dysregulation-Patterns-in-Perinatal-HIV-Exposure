@@ -1,0 +1,5 @@
+"parameter","rho_HIVNeg","p_HIVNeg","dir_HIVNeg","rho_ARTNaive","p_ARTNaive","dir_ARTNaive","rho_ARTTreated","p_ARTTreated","dir_ARTTreated","Pattern"
+"sCD40L_pg.mL",-0.488,0.0022,"Decrease with age",0.145,0.4437,"Increase with age",0.133,0.4386,"Increase with age","Disrupted"
+"p7_CD2.p.CD56.n._CD8.p._total.IL4",0.47,0.0236,"Increase with age",0.035,0.8866,"Increase with age",-0.029,0.8967,"Decrease with age","Disrupted"
+"p4_totalNKT_percent.ofTcells",0.395,0.0253,"Increase with age",-0.128,0.5259,"Decrease with age",0.459,0.0123,"Increase with age","Disrupted"
+"p9a_CD4.p._RO.p._CD38.p..DR.p.",-0.39,0.0272,"Decrease with age",-0.31,0.1231,"Decrease with age",0.192,0.328,"Increase with age","Disrupted"

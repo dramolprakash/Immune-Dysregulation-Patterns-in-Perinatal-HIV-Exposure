@@ -1,0 +1,279 @@
+---
+title: "Excluded Patients Analysis"
+author: "Analyst"
+date: "2025-05-05"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+# Set global chunk options
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 14,
+  fig.height = 10,
+  error = TRUE
+)
+
+# Load and install missing packages
+required_packages <- unique(c(
+  "readxl", "dplyr", "ggplot2", "FSA", "rstatix",
+  "knitr", "tidyr", "readr", "dunn.test", "ggpubr",
+  "naniar", "kableExtra", "skimr", "corrplot", "forcats", "car", "stats", "mice", "mutoss",
+  "circlize", "viridis", "RColorBrewer", "pheatmap", "grid", "igraph", "tidyverse", "survival", "survminer", "VIM",
+  "openxlsx", "xgboost", "fgsea", "glmnet", "pROC", "aod", "caret", "limma", "caTools", "e1071", 
+  "robustbase", "Biobase", "randomForest", "data.table", "googledrive", "mlr", "SHAPforxgboost", 
+  "parallel", "parallelMap", "doParallel", "shapviz", "ggcorrplot", "reshape2", "ggraph", "corrr", "multtest", "psych",
+  "webshot", "webshot2", "gt", "officer", "rvg","ComplexHeatmap"
+))
+
+# Install missing packages
+new_packages <- required_packages[!(required_packages %in% installed.packages()[, "Package"])]
+if (length(new_packages)) install.packages(new_packages)
+
+# Load libraries
+invisible(lapply(required_packages, library, character.only = TRUE))
+
+# Install PhantomJS if not already installed
+if (!webshot::is_phantomjs_installed()) {
+  webshot::install_phantomjs()
+}
+```
+
+## 1. Data Import
+
+```{r}
+# Read the dataset (ensure the path is correct)
+file_path <- "Final_Dataset.csv"  # Update this path as needed
+
+# Read the CSV file
+df <- read_csv(file_path)
+
+# Convert HIV.Category to factor with meaningful labels
+df$HIV.Category <- factor(df$HIV.Category, 
+                          levels = c(1, 2, 3), 
+                          labels = c("HIV Negative", "ART Naïve", "ART Treated"))
+
+# Display dataset dimensions
+cat("Dataset dimensions:", dim(df)[1], "rows,", dim(df)[2], "columns\n")
+```
+
+## 2. Identifying Excluded Patients
+
+```{r}
+# Define the prefixes for excluded patients
+exclude_prefixes <- c("158", "160", "166", "187", "192", "194", "195", "196")
+
+# Identify rows that would be excluded
+excluded_patients <- df[grepl(paste0("^(", paste(exclude_prefixes, collapse = "|"), ")"), df$PIA), ]
+
+# Count excluded patients
+cat("Number of excluded patients:", nrow(excluded_patients), "\n")
+
+# Show the first few excluded patients
+kable(excluded_patients[, 1:10], caption = "Sample of Excluded Patient Records (First 10 columns)")
+```
+
+## 3. Analyzing Missing Data in Excluded Patients
+
+```{r}
+# Identify immune parameters (columns 11 onwards)
+immune_params <- colnames(df)[11:138]
+cat("First immune parameter column:", immune_params[1], "\n")
+cat("Last immune parameter column:", tail(immune_params, 1), "\n")
+cat("Total number of immune parameters:", length(immune_params), "\n")
+
+# Calculate missing percentage for each immune parameter in excluded patients
+missing_percent_excluded <- sapply(excluded_patients[immune_params], function(x) mean(is.na(x)) * 100)
+
+# Calculate overall missing percentage across all immune parameters for excluded patients
+overall_missing_percent_excluded <- mean(is.na(excluded_patients[immune_params])) * 100
+
+# For comparison, calculate missing percentage for non-excluded patients
+non_excluded_patients <- df[!grepl(paste0("^(", paste(exclude_prefixes, collapse = "|"), ")"), df$PIA), ]
+overall_missing_percent_non_excluded <- mean(is.na(non_excluded_patients[immune_params])) * 100
+
+# Display overall missing percentages
+cat("Overall missing percentage in immune parameters for excluded patients:", 
+    round(overall_missing_percent_excluded, 2), "%\n")
+cat("Overall missing percentage in immune parameters for non-excluded patients:", 
+    round(overall_missing_percent_non_excluded, 2), "%\n")
+
+# Create a summary table of missing percentages
+missing_summary <- data.frame(
+  Patient_Group = c("Excluded Patients", "Non-excluded Patients"),
+  Missing_Percentage = c(
+    round(overall_missing_percent_excluded, 2),
+    round(overall_missing_percent_non_excluded, 2)
+  )
+)
+kable(missing_summary, caption = "Comparison of Missing Data in Immune Parameters")
+```
+
+
+## 3b. Distribution of Excluded Patients by HIV Category
+```{r}
+# Create a simple table showing each excluded PIA and its HIV category
+excluded_pia_categories <- data.frame(
+  PIA = excluded_patients$PIA,
+  HIV_Category = excluded_patients$HIV.Category
+)
+
+# Sort by HIV Category and then by PIA
+excluded_pia_categories <- excluded_pia_categories[order(excluded_pia_categories$HIV_Category, excluded_pia_categories$PIA), ]
+
+# Display the table
+kable(excluded_pia_categories,
+      caption = "HIV Categories of Excluded Patient IDs (PIAs)",
+      col.names = c("Patient ID (PIA)", "HIV Category"))
+
+# Summary count by category
+excluded_category_count <- table(excluded_patients$HIV.Category)
+
+# Display the summary counts
+kable(as.data.frame(excluded_category_count),
+      caption = "Summary Count of Excluded Patients by HIV Category",
+      col.names = c("HIV Category", "Count"))
+```
+
+
+## 6. Additional Analysis: Missing Data Thresholds
+```{r}
+# Calculate missing percentage for each patient in the entire dataset
+all_patient_missing <- data.frame(
+  PIA = df$PIA,
+  HIV_Category = df$HIV.Category,
+  Missing_Percentage = rowMeans(is.na(df[immune_params])) * 100
+)
+
+# Sort by missing percentage (descending)
+all_patient_missing <- all_patient_missing[order(-all_patient_missing$Missing_Percentage), ]
+
+# Display top 20 patients with highest missing percentages
+kable(head(all_patient_missing, 20), 
+      caption = "Top 20 Patients with Highest Missing Data Percentages", 
+      row.names = FALSE, digits = 2)
+
+# Count patients above different thresholds
+threshold_60 <- sum(all_patient_missing$Missing_Percentage > 60)
+threshold_70 <- sum(all_patient_missing$Missing_Percentage > 70)
+threshold_80 <- sum(all_patient_missing$Missing_Percentage > 80)
+threshold_90 <- sum(all_patient_missing$Missing_Percentage > 90)
+threshold_95 <- sum(all_patient_missing$Missing_Percentage > 95)
+
+# Create a summary table for all thresholds
+threshold_summary <- data.frame(
+  Threshold = c(60, 70, 80, 90, 95),
+  Patients_Exceeding = c(threshold_60, threshold_70, threshold_80, threshold_90, threshold_95),
+  Percentage_of_Dataset = round(c(threshold_60, threshold_70, threshold_80, threshold_90, threshold_95)/nrow(df)*100, 2),
+  Remaining_Patients = nrow(df) - c(threshold_60, threshold_70, threshold_80, threshold_90, threshold_95),
+  Percentage_Remaining = round((nrow(df) - c(threshold_60, threshold_70, threshold_80, threshold_90, threshold_95))/nrow(df)*100, 2)
+)
+
+# Display the threshold summary table
+kable(threshold_summary, 
+      caption = "Impact of Different Missing Data Thresholds",
+      col.names = c("Missing Data Threshold (%)", "Patients Exceeding", "% of Dataset", "Remaining Patients", "% Remaining"))
+
+# Display original detailed counts for backward compatibility
+total_patients <- nrow(df)
+cat("Total patients in dataset:", total_patients, "\n")
+cat("Patients with >60% missing data:", threshold_60, 
+    "(", round(threshold_60/total_patients*100, 2), "% of dataset)\n")
+cat("Patients with >70% missing data:", threshold_70, 
+    "(", round(threshold_70/total_patients*100, 2), "% of dataset)\n")
+cat("Patients with >80% missing data:", threshold_80, 
+    "(", round(threshold_80/total_patients*100, 2), "% of dataset)\n")
+cat("Patients with >90% missing data:", threshold_90, 
+    "(", round(threshold_90/total_patients*100, 2), "% of dataset)\n")
+cat("Patients with >95% missing data:", threshold_95, 
+    "(", round(threshold_95/total_patients*100, 2), "% of dataset)\n")
+cat("Remaining patients if excluding >90% missing:", total_patients - threshold_90, "\n")
+cat("Remaining patients if excluding >95% missing:", total_patients - threshold_95, "\n")
+```
+## 6b. Analysis of Patients Exceeding 60% Missing Data Threshold
+```{r}
+# Identify patients exceeding the 60% threshold
+patients_above_60_threshold <- all_patient_missing[all_patient_missing$Missing_Percentage > 60, ]
+
+# Sort by HIV Category and then by PIA
+patients_above_60_threshold <- patients_above_60_threshold[order(patients_above_60_threshold$HIV_Category, patients_above_60_threshold$PIA), ]
+
+# Display the table of PIAs and their HIV categories
+kable(patients_above_60_threshold[, c("PIA", "HIV_Category", "Missing_Percentage")],
+      caption = "Patients with >60% Missing Data (Recommended for Exclusion)",
+      col.names = c("Patient ID (PIA)", "HIV Category", "Missing Percentage (%)"),
+      row.names = TRUE,  # Changed to TRUE to display row numbers
+      digits = 2)
+
+# Create a summary count by HIV category
+threshold_category_count <- table(patients_above_60_threshold$HIV_Category)
+
+# Display the summary by HIV category
+kable(as.data.frame(threshold_category_count),
+      caption = "Distribution of Patients Above 60% Threshold by HIV Category",
+      col.names = c("HIV Category", "Count"))
+
+# Check if these are the same patients as the ones identified by PIA prefixes
+excluded_pias <- excluded_patients$PIA
+threshold_pias <- patients_above_60_threshold$PIA
+
+# Find any differences between the two sets
+only_in_excluded <- setdiff(excluded_pias, threshold_pias)
+only_in_threshold <- setdiff(threshold_pias, excluded_pias)
+common_pias <- intersect(excluded_pias, threshold_pias)
+
+# Report the comparison
+cat("Number of patients in original exclusion list:", length(excluded_pias), "\n")
+cat("Number of patients above 60% threshold:", length(threshold_pias), "\n")
+cat("Number of patients in both lists:", length(common_pias), "\n")
+
+if(length(only_in_excluded) > 0) {
+  cat("PIAs in original exclusion but not above 60% threshold:", paste(only_in_excluded, collapse=", "), "\n")
+}
+
+if(length(only_in_threshold) > 0) {
+  cat("PIAs above 60% threshold but not in original exclusion:", paste(only_in_threshold, collapse=", "), "\n")
+}
+
+if(length(only_in_excluded) == 0 && length(only_in_threshold) == 0) {
+  cat("The two exclusion methods (PIA prefixes and 60% threshold) identify exactly the same patients.\n")
+}
+
+```
+
+## 7. Conclusion
+
+```{r}
+# Compare with threshold used in main analysis (40%)
+exceeds_threshold <- overall_missing_percent_excluded > 40
+
+# Add the analysis of different thresholds
+threshold_90_count <- threshold_90
+threshold_95_count <- threshold_95
+total_count <- total_patients
+
+# Prepare expanded conclusion text
+conclusion <- if(exceeds_threshold) {
+  paste("The excluded patients have an overall missing data percentage of", 
+        round(overall_missing_percent_excluded, 2), 
+        "% in their immune parameters, which dramatically exceeds the 40% threshold used for parameter exclusion in the main analysis. This provides strong justification for their exclusion.",
+        "\n\nFurther analysis reveals that", threshold_90_count, "patients (", 
+        round(threshold_90_count/total_count*100, 2), "% of the dataset) have more than 90% missing immune parameter data.",
+        "These same", threshold_95_count, "patients also exceed the 95% missing data threshold.",
+        "\n\nExcluding these severely affected patients with >90% missing data would leave", 
+        total_count - threshold_90_count, "patients (", 
+        round((total_count - threshold_90_count)/total_count*100, 2), 
+        "% of the dataset) for analysis, which maintains a substantial sample size while significantly improving data quality.",
+        "\n\nBased on this analysis, the exclusion of specific patient IDs in the original study appears to have been a methodologically sound decision targeting patients with extreme levels of missing data that would otherwise compromise the validity of immune parameter analyses.")
+} else {
+  paste("The excluded patients have an overall missing data percentage of", 
+        round(overall_missing_percent_excluded, 2), 
+        "% in their immune parameters, which does not exceed the 40% threshold used for parameter exclusion in the main analysis. Additional factors beyond missing data percentage may have contributed to their exclusion.")
+}
+
+cat(conclusion)
+```
+
+This analysis examines the patterns of missing data in the patients that were excluded from the main analysis (those with PIAs starting with 158, 160, 166, 187, 192, 194, 195, 196). If the missing data percentage in these patients is substantially higher than in the non-excluded patients, particularly if it exceeds the 40% threshold used for parameter exclusion, this would provide a clear rationale for their exclusion based on data quality concerns.
